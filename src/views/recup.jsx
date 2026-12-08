@@ -2,14 +2,14 @@
 import { useState } from 'react';
 import { state, openModal, toast, done, tabOf, refresh } from '../store';
 import {
-  TODAY, TOMORROW, WEEK, DAY_NAMES, ESCALES, ISO_TODAY, FLIGHTS, ARTICLES, RECOVERIES, ROULANT, SORTIES, NOTIFS, LINGE_VOLS, FL, orig, dest, rotRoute, loadFlight
+  TODAY, TOMORROW, WEEK, DAY_NAMES, ESCALES, FLIGHTS, ARTICLES, RECOVERIES, ROULANT, SORTIES, NOTIFS, LINGE_VOLS, FL, orig, dest, rotRoute, loadFlight
 } from '../data/db';
 import {
-  A, STORE, fmt, sum, me, meName, can, isTNR, isCreator, now, newId, addStock, logMove, frDate, escLots, m1Frozen, frozenMsg, flightLabel, mySite, isPast,
+  A, STORE, fmt, sum, me, meName, can, isTNR, isMag, isCreator, now, newId, addStock, logMove, frDate, m1Frozen, frozenMsg, flightLabel, mySite, isPast,
   dotationFor, qtyIn, deleteDraft
 } from '../lib/helpers';
 import { downloadCsv, downloadSheet, readSheet, parseImport } from '../lib/files';
-import { PageHead, Card, Table, Btn, Mini, Pill, Mono, ArtLabel, KV, VTabs, Field, Input, Select, Static, Foot, Actions, H3, Stepper, INP, NUM_SM } from '../components/ui';
+import { PageHead, Card, Table, Btn, Mini, Pill, Mono, ArtLabel, KV, VTabs, Field, Input, Select, Static, Foot, Actions, H3, Stepper, SearchBox, INP, NUM_SM } from '../components/ui';
 import { UNIT, BAD, realStore, unitLog, setUnitState, lingeSet, UnitPicker, Remise, openUnit } from './roulant';
 import { openArticle, openArticleForm } from './articles';
 
@@ -23,11 +23,12 @@ const recupStep = r => r.status === 'En stock — décision attendue' ? 3 : 4;
 export const recupTodo = r => r.status === 'En stock — décision attendue' && can('recup_decision');
 export const checksFor = a => ['Non entamé', ...(a.pack ? ['Emballage intact'] : []), ...(a.perishable ? ['Date limite de consommation respectée'] : []), ...(a.cold ? ['Chaîne du froid respectée'] : [])];
 const RECUP_CODES = () => ARTICLES.filter(a => a.active && a.recup && !a.reuse).map(a => a.code);
-const rvLots = (a, site) => [...a.lots.filter(l => l.qty > 0), ...(ESCALES.includes(site) ? escLots(a, site).filter(l => !l.rec) : [])].filter((l, k, L) => L.findIndex(x => x.lot === l.lot) === k).sort((x, y) => (x.expiry || '9999').localeCompare(y.expiry || '9999'));
 
 export function Recuperations() {
   const v = 'recuperations', site = ['pab_recup', 'escale'].includes(state.role) ? mySite() : state.recSite || '', day = state.recDate;
-  const mine = RECOVERIES.filter(r => !site || r.site === site);
+  const q = isMag() ? state.recQ.trim().toLowerCase() : '', artHit = c => !q || c.toLowerCase().includes(q) || A(c).name.toLowerCase().includes(q);
+  const hit = r => !q || [...r.lines.map(l => l.code), ...(r.roul || []).map(x => UNIT(x.ref).code), ...(r.linge ? ['ART-051'] : [])].some(artHit);
+  const mine = RECOVERIES.filter(r => (!site || r.site === site) && hit(r));
   const dayFlights = [...new Set(FLIGHTS.filter(f => f.date === day).map(f => f.num))];
   if (state.recFlight && !dayFlights.includes(state.recFlight)) state.recFlight = '';
   const todo = mine.filter(recupTodo), list = mine.filter(r => r.date === day && (!state.recFlight || r.flight === state.recFlight));
@@ -50,7 +51,7 @@ export function Recuperations() {
       </>
     ) : t === 'etat' ? <Remise /> : (
       <Card title={`Retours normaux à TNR du ${TODAY} à affecter aux dotations du ${TOMORROW} (${open.length} récupération(s))`} extra={dec && open.length > 0 && <Btn k="pri" on={openAssign}>Prévisualiser l'affectation</Btn>}>
-        <Table heads={['Article', '>Utilisable (à affecter)', '>Écarté']} empty="Toutes les récupérations du jour sont affectées." rows={Object.entries(tot).map(([c, x]) => [<ArtLabel code={c} />, <strong>{fmt(x.ok)}</strong>, fmt(x.bad)])} />
+        <Table heads={['Article', '>Utilisable (à affecter)', '>Écarté']} empty="Toutes les récupérations du jour sont affectées." rows={Object.entries(tot).filter(([c]) => artHit(c)).map(([c, x]) => [<ArtLabel code={c} />, <strong>{fmt(x.ok)}</strong>, fmt(x.bad)])} />
       </Card>
     );
   return (
@@ -58,6 +59,7 @@ export function Recuperations() {
       <PageHead crumb="Prestations à bord › Récupération après vol" title={site ? `Récupérations après vol — site ${site}` : 'Récupérations après vol'}
         sub="Saisie (ou import) par l'intervenant de récupération du service PAB, ou par le responsable du magasin. Contrôle → détails transmis au service PAB → entrée en stock avec l'état « récupéré » (sortie prioritaire) → décision du service PAB ou du responsable du magasin : retour au magasin central, affectation à un vol choisi ou maintien en stock (l'article redevient normal et suit le FEFO). Les avions reviennent toujours à TNR : la récupération s'y fait (retour normal : affectation aux dotations du lendemain). En escale, c'est une exception ; l'intervenant la fait directement, sans validation préalable."
         actions={<><Btn on={exportRecup}>Exporter la liste</Btn>{can('recup_saisie') && !(state.role === 'escale' && isTNR()) && <Btn k="pri" on={() => openRecoveryForm({ site: site || 'TNR' })}>+ Saisir une récupération</Btn>}</>} />
+      {isMag() && <div className="frappe-card p-3"><SearchBox k="recQ" ph="Rechercher un article (code ou désignation)..." /></div>}
       <VTabs v={v} cur={t} items={[['todo', 'À traiter par moi', todo.length], ['jour', 'Saisies', list.length], ...(showAff ? [['aff', 'Affectation TNR (lendemain)', open.length]] : []), ...(dec ? [['etat', 'Roulant & linge à remettre en état', ROULANT.filter(u => BAD(u.state) && !u.flight).length]] : [])]} />
       {body}
     </>
@@ -78,7 +80,7 @@ export function rvCalc(row, k) {
   else r.rec = n0(r.ok) + n0(r.bad);
   return r;
 }
-const newRow = (code, site, ch, l = {}) => ({ code, ch: ch || 0, used: l.used ?? '', rec: l.rec ?? '', ok: l.ok ?? '', bad: l.bad ?? 0, lot: l.lot ?? (rvLots(A(code), site)[0] || {}).lot ?? '', chk: checksFor(A(code)).map(() => !!l.ok) });
+const newRow = (code, site, ch, l = {}) => ({ code, ch: ch || 0, used: l.used ?? '', rec: l.rec ?? '', ok: l.ok ?? '', bad: l.bad ?? 0, chk: checksFor(A(code)).map(() => !!l.ok) });
 
 function RecoveryForm({ r, site, f, fl, dot }) {
   const ch = c => qtyIn(dot, c), L = loadFlight(f), fixed = ['pab_recup', 'escale'].includes(state.role) || !!r;
@@ -109,13 +111,11 @@ function RecoveryForm({ r, site, f, fl, dot }) {
     setMsg(<><strong>{n} ligne(s) importée(s)</strong>{errors.length ? ' • ' + errors.join(' ; ') : ''} — cochez les contrôles puis validez.</>);
   });
   const submit = () => {
-    const lines = rows.map(x => ({ code: x.code, ch: x.ch, used: n0(x.used), ok: n0(x.ok), bad: n0(x.bad), lot: x.lot || '', dlc: x.lot ? ((rvLots(A(x.code), site).find(y => y.lot === x.lot) || {}).expiry || '') : '', checked: x.chk.every(Boolean) })).map(l => ({ ...l, rec: l.ok + l.bad }));
+    const lines = rows.map(x => ({ code: x.code, ch: x.ch, used: n0(x.used), ok: n0(x.ok), bad: n0(x.bad), checked: x.chk.every(Boolean) })).map(l => ({ ...l, rec: l.ok + l.bad }));
     for (const l of lines) {
       const a = A(l.code);
       if ([l.used, l.ok, l.bad].some(q => q < 0)) return toast(`${a.name} : quantités négatives interdites.`);
       if (l.ch && l.used + l.rec !== l.ch) return toast(`${a.name} : utilisé (${l.used}) + récupéré (${l.rec}) doit égaler le chargé (${l.ch}).`);
-      if (l.ok > 0 && a.perishable && !l.lot) return toast(`${a.name} : choisissez le lot (il donne la date de péremption).`);
-      if (l.ok > 0 && l.dlc && l.dlc < ISO_TODAY) return toast(`${a.name} : le lot ${l.lot} est périmé, la quantité doit être écartée.`);
       if (l.ok > 0 && !l.checked) return toast(`${a.name} : contrôle incomplet, cochez chaque point avant de déclarer des articles utilisables.`);
     }
     const g = { ok: n0(lg.ok), wash: n0(lg.wash), rep: n0(lg.rep) };
@@ -129,7 +129,7 @@ function RecoveryForm({ r, site, f, fl, dot }) {
     Object.assign(rc, { motif, lines: kept.map(({ checked, ...l }) => l), status: normal ? 'Saisie' : kept.some(l => l.ok) ? 'En stock — décision attendue' : 'Décidée' });
     if (!normal) {
       const st = recStore(site); rc.store = st;
-      kept.filter(l => l.ok).forEach(l => { const a = A(l.code); addStock(a, st, l.ok, { lot: l.lot || `REC-${rc.id.slice(-4)}`, expiry: l.dlc, rec: true }); a.recov[st] = (a.recov[st] || 0) + l.ok; logMove(rc.id, `Entrée récupérés (${motif}, vol ${f.num}, lot ${l.lot || '—'}) — état « récupéré »`, l.code, st, l.ok); });
+      kept.filter(l => l.ok).forEach(l => { const a = A(l.code); addStock(a, st, l.ok, { lot: `REC-${rc.id.slice(-4)}`, rec: true }); a.recov[st] = (a.recov[st] || 0) + l.ok; logMove(rc.id, `Entrée récupérés (${motif}, vol ${f.num}) — état « récupéré »`, l.code, st, l.ok); });
     }
     if (r) return done(`${rc.id} modifiée.`);
     // matériel roulant : retour au magasin roulant du site avec l'état saisi (ou manquant)
@@ -166,15 +166,14 @@ function RecoveryForm({ r, site, f, fl, dot }) {
       </div>
       <H3>Consommables récupérables</H3>
       <div className="space-y-2">
-        {rows.map((x, i) => { const a = A(x.code), lots = a.perishable ? rvLots(a, site) : []; return (
+        {rows.map((x, i) => { const a = A(x.code); return (
           <div key={x.code} className="p-2.5 rounded-lg border border-slate-200 bg-white space-y-1.5">
             <div className="flex flex-wrap items-center justify-between gap-2"><span><ArtLabel code={x.code} /></span><span className="text-[11px] text-slate-500">Chargé sur la rotation : <strong>{x.ch ? fmt(x.ch) : '—'}</strong></span><button type="button" onClick={() => setRows(rs => rs.filter((y, j) => j !== i))} className="text-xs text-slate-400 hover:text-red-600">Retirer (absent)</button></div>
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
               <Field label="Utilisé à bord">{num(i, 'used')}</Field>
               <Field label="Récupéré (calculé)">{num(i, 'rec', true)}</Field>
               <Field label="dont utilisable">{num(i, 'ok')}</Field>
               <Field label="dont écarté">{num(i, 'bad')}</Field>
-              {a.perishable ? <Field label="Lot (date de péremption)"><select value={x.lot} onChange={e => upd(i, 'lot', e.target.value)} className={INP}>{lots.length ? lots.map(y => <option key={y.lot} value={y.lot}>{y.lot} — {y.expiry ? frDate(y.expiry) : 'sans date'}</option>) : <option value="">aucun lot</option>}</select></Field> : <div />}
             </div>
             <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px]"><span className="font-semibold">Contrôle :</span>{checksFor(a).map((t, k) => <label key={t} className="flex items-center gap-1"><input type="checkbox" checked={x.chk[k]} onChange={e => upd(i, 'chk', x.chk.map((c, j) => j === k ? e.target.checked : c))} /> {t}</label>)}</div>
           </div>
@@ -207,7 +206,7 @@ export function openRecoveryForm(o = {}) {
   const f = r ? FL(r.flightId) : FL(o.fid) || fl[0];
   if (!f) return toast(`Aucun vol arrivé aujourd'hui à ${site}.`);
   const L = loadFlight(f), dot = L.load ? dotationFor(L) : [];
-  openModal(r ? `Modifier la récupération ${r.id} (brouillon)` : `Récupération après vol — ${site}`, `${flightLabel(f)} • rotation ${rotRoute(f)}. Les articles récupérables chargés sont pré-remplis : retirez ceux qui ne sont pas revenus. Saisissez l'utilisé à bord : le récupéré et l'utilisable se calculent (récupéré = utilisable + écarté). La date de péremption vient du lot.`,
+  openModal(r ? `Modifier la récupération ${r.id} (brouillon)` : `Récupération après vol — ${site}`, `${flightLabel(f)} • rotation ${rotRoute(f)}. Les articles récupérables chargés sont pré-remplis : retirez ceux qui ne sont pas revenus. Saisissez l'utilisé à bord : le récupéré et l'utilisable se calculent (récupéré = utilisable + écarté).`,
     () => <RecoveryForm key={`${site}|${f.id}`} r={r} site={site} f={f} fl={fl} dot={dot} />);
 }
 

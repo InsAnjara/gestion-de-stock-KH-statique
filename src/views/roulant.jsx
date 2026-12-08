@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { state, refresh, openModal, toast, done } from '../store';
 import { TODAY, ARTICLES, STORES_META, ROULANT, LINGE_VOLS, FLIGHTS, FL } from '../data/db';
 import { A, STORE, fmt, sum, avail, me, now, isMag, logMove, flightLabel } from '../lib/helpers';
-import { PageHead, Card, Table, Btn, Mini, Pill, Mono, KV, Kpi, Field, Input, Select, Foot, H3, INP } from '../components/ui';
+import { PageHead, Card, Table, Btn, Mini, Pill, Mono, KV, Kpi, Field, Input, Select, Foot, H3, SearchBox, INP } from '../components/ui';
 
 export const ROUL_STATES = ['Utilisable', 'En maintenance', 'En réparation'];
 const LINGE_STATES = ['En lavage', 'En réparation'];
@@ -62,7 +62,8 @@ export function LingeTable() {
 
 export function Roulant() {
   const F = state.roulF || (state.roulF = { store: '', st: '' });
-  const ok = u => (!F.store || u.store === F.store || (F.store === 'BORD' && u.flight)) && (!F.st || (F.st === 'À bord' ? !!u.flight : u.state === F.st && !u.flight));
+  const q = state.roulQ.trim().toLowerCase(), has = (...t) => !q || t.some(x => String(x).toLowerCase().includes(q));
+  const ok = u => has(u.ref, A(u.code).name, unitWhere(u)) && (!F.store || u.store === F.store || (F.store === 'BORD' && u.flight)) && (!F.st || (F.st === 'À bord' ? !!u.flight : u.state === F.st && !u.flight));
   const n = f => ROULANT.filter(f).length, ecTot = sum(LINGE_VOLS, x => x.out - x.back);
   return (
     <>
@@ -76,12 +77,13 @@ export function Roulant() {
       </div>
       <div className="frappe-card p-3 flex flex-wrap gap-2 text-xs">
         <div className="w-56"><Select value={F.store} onChange={x => { F.store = x; refresh(); }} opts={[['', 'Tous les emplacements'], ['BORD', 'À bord'], ...STORES_META.filter(m => m.key !== 'PREST_ESD').map(m => [m.key, m.label])]} /></div>
+        <SearchBox k="roulQ" ph="Rechercher référence, article, vol..." />
         <div className="w-48"><Select value={F.st} onChange={x => { F.st = x; refresh(); }} opts={[['', 'Tous les états'], ...ROUL_STATES, 'À bord', 'En transit', 'Manquant']} /></div>
       </div>
       <Card title="Chariots (une ligne par référence)"><UnitsTable list={ROULANT.filter(ok)} /></Card>
       <Card title="Linge par état"><LingeTable /></Card>
       <Card title={`Linge : rapprochement embarqué / revenu (mois en cours • ${ecTot} pièce(s) à expliquer)`} extra={canRoul() && <Mini on={openLingeForm}>+ Compte rendu de vacation</Mini>}>
-        <Table heads={['Vol', 'Date', 'Compte rendu de vacation', '>Embarqué', '>Revenu', '>Écart']} rows={LINGE_VOLS.map(x => [x.flight, x.date, x.cr, fmt(x.out), fmt(x.back), <span className={x.out !== x.back ? 'text-red-600 font-bold' : ''}>{x.back - x.out}</span>])} />
+        <Table heads={['Vol', 'Date', 'Compte rendu de vacation', '>Embarqué', '>Revenu', '>Écart']} rows={LINGE_VOLS.filter(x => has(x.flight, x.cr, x.date)).map(x => [x.flight, x.date, x.cr, fmt(x.out), fmt(x.back), <span className={x.out !== x.back ? 'text-red-600 font-bold' : ''}>{x.back - x.out}</span>])} />
       </Card>
     </>
   );
