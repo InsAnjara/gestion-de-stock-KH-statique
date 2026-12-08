@@ -8,7 +8,7 @@ export const state = {
   sealStatus: 'Conforme — contrôlé à 06:30', tab: {}, role: 'magasinier', escale: 'NOS', view: 'dashboard',
   offline: false, tablet: false, stockStore: 'M1', stockQ: '', partType: 'Tous', volTab: 'programme',
   volDate: TOMORROW, estDate: TOMORROW, recDate: TODAY, recFlight: '', mvtQ: '', ucRef: 'UC-B1', seal: '#PL-8842',
-  sealShown: '#PL-8842', sealAlert: false, offerDraft: null,
+  sealShown: '#PL-8842', sealAlert: false, offerDraft: null, offerEdit: null,
   // interface
   modal: null, toastMsg: null, sidebarOpen: false, ucOpen: false, sealOpen: false
 };

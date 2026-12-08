@@ -1,17 +1,18 @@
 // Achats (demandes, offres, bons de commande) et réceptions fournisseur au magasin central.
 import { useState } from 'react';
 import { state, openModal, closeModal, toast, done, tabOf, refresh } from '../store';
-import { TODAY, DAS, OFFERS, BCS, RECEPTIONS, PARTNERS, NOTIFS } from '../data/db';
+import { TODAY, DAS, OFFERS, BCS, RECEPTIONS, PARTNERS, NOTIFS, ROULANT } from '../data/db';
 import {
-  A, P, fmt, sum, avail, me, isMag, isResp, addDays, parseFr, now, newId, addStock, logMove, DATE_RE,
+  A, P, fmt, sum, avail, me, meName, isMag, isResp, selfBlocked, isCreator, deleteDraft, m1Frozen, frozenMsg, addDays, parseFr, now, newId, addStock, logMove, DATE_RE,
   daOpen, requested, validatedQty, neededCodes, lineStatus, offerStatus, BC_STEPS, bcStep, bcExp, bcOut, activeCodes
 } from '../lib/helpers';
-import { downloadCsv } from '../lib/files';
+import { downloadCsv, downloadSheet, readSheet, parseImport } from '../lib/files';
 import {
-  PageHead, Table, Btn, Mini, Pill, Mono, ArtLabel, LinesTxt, KV, VTabs, Field, Input, Select, FileInput, Static, Grid, Foot, Actions, H3, Note, Box,
-  Stepper, SecHead, LineEditor, useLines, useForm, ART_QTY, INP, C
+  PageHead, Table, Btn, Mini, Pill, Mono, ArtLabel, LinesTxt, KV, VTabs, Field, Input, Select, FileInput, Static, Grid, Foot, Actions, H3, Note, Box, Danger,
+  Stepper, SecHead, LineEditor, ImportBar, useLines, useForm, ART_QTY, INP, C
 } from '../components/ui';
-import { openPartnerForm } from './articles';
+import { openPartnerForm, supplierArticles } from './articles';
+import { isSerial, UNIT, nextRefs, parseRefs } from './roulant';
 
 // =========================================================================
 // ACHATS : DEMANDES, OFFRES, BONS DE COMMANDE
@@ -63,17 +64,19 @@ export function Achats() {
   );
 }
 
-function DaForm({ code }) {
-  const a = code ? A(code) : null;
+function DaForm({ code, editId }) {
+  const a = code ? A(code) : null, ed = editId ? DAS.find(x => x.id === editId) : null, auto = isResp() && !selfBlocked(meName());
   const cols = ART_QTY();
-  const [wanted, setWanted] = useState(addDays(TODAY, 10));
-  const [lines, setLines, read] = useLines(cols, a ? [{ code: a.code, qty: Math.max(a.cmdPoint * 2 - avail(a, 'M1'), a.minStock) }] : [{}]);
-  const submit = () => {
+  const [wanted, setWanted] = useState(ed ? ed.wanted : addDays(TODAY, 10));
+  const [lines, setLines, read] = useLines(cols, ed ? ed.lines : a ? [{ code: a.code, qty: Math.max(a.cmdPoint * 2 - avail(a, 'M1'), a.minStock) }] : [{}]);
+  // Pendant une délégation, le suppléant ne valide pas sa propre demande (sauf accès temporaire)
+  const submit = draft => {
     const ls = read().filter(l => l.qty > 0);
     if (!ls.length) return toast('Ajoutez au moins un article avec une quantité.');
-    const resp = isResp();
-    const d = { id: newId('DA'), date: TODAY, by: me(), approvedBy: resp ? me() : '', wanted, status: resp ? 'Transmise' : 'À approuver', lines: ls };
-    DAS.unshift(d); done(`${d.id} ${resp ? 'transmise au service des achats' : "enregistrée, en attente d'approbation du responsable"}.`);
+    let d = ed;
+    if (!d) { d = { id: newId('DA'), date: TODAY, by: me(), createdBy: meName() }; DAS.unshift(d); }
+    Object.assign(d, { approvedBy: !draft && auto ? me() : '', wanted, status: draft ? 'Brouillon' : auto ? 'Transmise' : 'À approuver', lines: ls });
+    done(`${d.id} ${draft ? 'enregistrée en brouillon' : auto ? 'transmise au service des achats' : "enregistrée, en attente d'approbation du responsable"}${!draft && isResp() && !auto ? " (délégation : pas d'auto-validation)" : ''}.`);
   };
   return (
     <>
@@ -82,22 +85,25 @@ function DaForm({ code }) {
         <Field label="Date souhaitée"><Input value={wanted} onChange={setWanted} /></Field>
       </Grid>
       <LineEditor cols={cols} rows={lines} setRows={setLines} />
-      <Foot><Btn k="pri" on={submit}>{isResp() ? 'Enregistrer & transmettre aux Achats' : 'Enregistrer (à approuver)'}</Btn></Foot>
+      <Foot><Btn on={() => submit(true)}>Enregistrer en brouillon</Btn><Btn k="pri" on={() => submit(false)}>{auto ? 'Enregistrer & transmettre aux Achats' : 'Enregistrer (à approuver)'}</Btn></Foot>
     </>
   );
 }
-export function openDaForm(code) {
+export function openDaForm(code, editId) {
   if (!isMag()) return toast("Seuls le magasinier et le responsable créent des demandes d'achat.");
-  openModal("Nouvelle demande d'achat", 'Livraison au magasin central TNR (M1). Une demande créée par le magasinier est approuvée par le responsable avant transmission aux Achats.', () => <DaForm code={code} />);
+  openModal(editId ? `Modifier ${editId}` : "Nouvelle demande d'achat", 'Livraison au magasin central TNR (M1). Une demande créée par le magasinier est approuvée par le responsable avant transmission aux Achats. Le brouillon reste modifiable et supprimable par son créateur.', () => <DaForm code={code} editId={editId} />);
 }
-function approveDa(id) { const d = DAS.find(x => x.id === id); d.status = 'Transmise'; d.approvedBy = me(); closeModal(); toast(`${id} approuvée et transmise au service des achats.`); }
+function approveDa(id) { const d = DAS.find(x => x.id === id); if (selfBlocked(d.createdBy)) return toast('Délégation : vous ne pouvez pas approuver votre propre demande (accès temporaire possible dans les droits).'); d.status = 'Transmise'; d.approvedBy = me(); closeModal(); toast(`${id} approuvée et transmise au service des achats.`); }
 export function openDa(id) {
   const d = DAS.find(x => x.id === id);
   openModal(`Demande d'achat ${d.id}`, `${d.by} • ${d.date}`, () => (
     <>
       <KV pairs={[['Statut', <Pill>{d.status}</Pill>], ['Livraison', 'Magasin central (M1)'], ['Date souhaitée', d.wanted], ['Approuvée par', d.approvedBy || '—']]} />
       <Table heads={['Article', '>Quantité', '>Validé (toutes offres)', '>Reste à couvrir (global)']} rows={d.lines.map(l => [<ArtLabel code={l.code} />, `${fmt(l.qty)} ${A(l.code).unit}`, fmt(validatedQty(l.code)), fmt(Math.max(0, requested(l.code) - validatedQty(l.code)))])} />
-      {isResp() && d.status === 'À approuver' && <Foot><Btn k="ok" on={() => approveDa(d.id)}>Approuver & transmettre</Btn></Foot>}
+      <Actions>
+        {['Brouillon', 'À approuver'].includes(d.status) && isCreator(d) && <><Btn k="red" on={() => deleteDraft('da', d.id)}>Supprimer</Btn><Btn on={() => openDaForm('', d.id)}>Modifier</Btn></>}
+        {isResp() && d.status === 'À approuver' && <Btn k="ok" on={() => approveDa(d.id)}>Approuver & transmettre</Btn>}
+      </Actions>
     </>
   ));
 }
@@ -110,7 +116,7 @@ function exportOrdered() {
 // ----- Offre fournisseur (brouillon conservé pendant la création d'un fournisseur) -----
 function OfferForm() {
   const d = state.offerDraft, sup = PARTNERS.filter(p => p.type === 'Fournisseur' && p.active);
-  const codes = neededCodes().length ? neededCodes() : activeCodes();
+  const att = d.supplier ? supplierArticles(d.supplier) : [], codes = [...new Set([...att, ...neededCodes(), ...activeCodes()])];
   const cols = [{ k: 'code', type: 'art', span: 6, label: 'Article demandé', codes }, { k: 'qty', span: 2, label: 'Qté proposée' }, { k: 'price', span: 3, label: 'Prix unitaire (MGA)' }];
   const [v, bind] = useForm({ supplier: d.supplier, delay: d.delay, sample: d.sample, note: d.note });
   const [lines, setLines, read] = useLines(cols, d.lines);
@@ -119,24 +125,29 @@ function OfferForm() {
     const dr = saveDraft(), ls = dr.lines.filter(l => l.qty > 0);
     if (!dr.supplier) return toast('Choisissez un fournisseur (ou créez-le).');
     if (!ls.length) return toast('Ajoutez au moins un article avec une quantité.');
-    const o = { id: newId('OFF'), supplier: dr.supplier, date: TODAY, delay: dr.delay, sample: dr.sample === 'Oui', note: dr.note, lines: ls.map(l => ({ ...l, status: 'En attente' })) };
+    const ex = state.offerEdit && OFFERS.find(x => x.id === state.offerEdit);
+    if (ex) { Object.assign(ex, { supplier: dr.supplier, delay: dr.delay, sample: dr.sample === 'Oui', note: dr.note, lines: ls.map(l => ({ ...l, status: 'En attente' })) }); state.offerDraft = null; state.offerEdit = null; return done(`${ex.id} modifiée.`); }
+    const o = { id: newId('OFF'), supplier: dr.supplier, date: TODAY, delay: dr.delay, sample: dr.sample === 'Oui', note: dr.note, createdBy: meName(), lines: ls.map(l => ({ ...l, status: 'En attente' })) };
     OFFERS.unshift(o); state.offerDraft = null; NOTIFS.unshift({ to: 'M1', date: now(), text: `Nouvelle offre ${o.id} (${P(o.supplier).name}) à examiner.` });
     done(`${o.id} enregistrée et transmise au magasin central.`);
   };
   return (
     <>
       <Grid>
-        <Field label="Fournisseur"><div className="flex gap-2"><Select {...bind('supplier')} opts={[['', '— choisir —'], ...sup.map(p => [p.id, p.name])]} /><Btn className="shrink-0" on={() => { saveDraft(); openPartnerForm(null, 'offer'); }}>+ Nouveau</Btn></div></Field>
+        <Field label="Fournisseur"><div className="flex gap-2"><Select value={v.supplier} onChange={x => { saveDraft(); state.offerDraft.supplier = x; openOfferForm(); }} opts={[['', '— choisir —'], ...sup.map(p => [p.id, p.name])]} /><Btn className="shrink-0" on={() => { saveDraft(); openPartnerForm(null, 'offer'); }}>+ Nouveau</Btn></div></Field>
         <Field label="Délai de livraison (jours)"><Input type="number" {...bind('delay')} /></Field>
         <Field label="Échantillon fourni"><Select {...bind('sample')} opts={['Oui', 'Non']} /></Field>
         <Field label="Note"><Input {...bind('note')} /></Field>
       </Grid>
+      {d.supplier && <Box className="bg-slate-50 border-slate-200 text-[11px]">Articles rattachés à ce fournisseur (proposés en premier) : {att.length ? att.map(c => A(c).name).join(', ') : 'aucun'}. Vous pouvez ajouter tout autre article.</Box>}
       <LineEditor cols={cols} rows={lines} setRows={setLines} />
       <Foot><Btn k="pri" on={submit}>Enregistrer l'offre</Btn></Foot>
     </>
   );
 }
+function editOffer(id) { const o = OFFERS.find(x => x.id === id); state.offerEdit = id; state.offerDraft = { supplier: o.supplier, delay: o.delay, sample: o.sample ? 'Oui' : 'Non', note: o.note, lines: o.lines.map(l => ({ code: l.code, qty: l.qty, price: l.price })) }; openOfferForm(); }
 export function openOfferForm(fresh) {
+  if (fresh) state.offerEdit = null;
   if (fresh || !state.offerDraft) state.offerDraft = { supplier: '', delay: 3, sample: 'Oui', note: '', lines: neededCodes().slice(0, 1).map(c => ({ code: c, qty: Math.max(0, requested(c) - validatedQty(c)), price: 0 })) };
   openModal('Ajouter une offre fournisseur', "Le fournisseur est choisi dans la liste. L'offre est transmise au magasin central pour validation des échantillons.", () => <OfferForm />);
 }
@@ -160,6 +171,7 @@ export function openOffer(id) {
         <Table heads={['Article', '>Qté proposée', '>PU (MGA)', '>Total (MGA)', '>Demandé (total)', '>Déjà validé', 'Statut', '']} rows={rows} />
         <Note>Une ligne « Figée » ne peut plus être validée : la quantité demandée est déjà couverte par une offre validée. Les décisions restent modifiables tant que le bon de commande n'est pas créé. Un bon de commande peut être créé dès qu'au moins un article est validé.</Note>
         {mag && <Foot>{canBc && <Btn k="pri" on={() => createBc(id)}>Créer le bon de commande (fournisseur {p.name})</Btn>}</Foot>}
+        {isCreator(o) && o.lines.every(l => l.status === 'En attente' && !l.bc) && <Actions><Btn k="red" on={() => deleteDraft('offre', id)}>Supprimer l'offre</Btn><Btn k="pri" on={() => editOffer(id)}>Modifier l'offre</Btn></Actions>}
       </>
     );
   });
@@ -321,7 +333,16 @@ function ReceptionForm({ id }) {
   const b = BCS.find(x => x.id === id), repl = b.status === 'Attente remplacement';
   const [lines] = useState(() => b.lines.map((l, i) => ({ ...l, i, out: bcOut(l) })).filter(l => l.out > 0));
   const [head, bind] = useForm({ bl: '', blFile: '', ag1: 'Rakoto J.', ag2: 'Rasoa M.', sign: 'Rabe H. (Responsable)' });
-  const [q, setQ] = useState(() => Object.fromEntries(lines.map(l => [l.i, { d: l.out, a: l.out, r: 0, m: 0, x: '', fr: '', fm: '' }])));
+  const [q, setQ] = useState(() => Object.fromEntries(lines.map(l => [l.i, { d: l.out, a: l.out, r: 0, m: 0, x: '', fr: '', fm: '', refs: '' }])));
+  const [imp, setImp] = useState(null);
+  const template = () => downloadSheet(`reception_${id}`, [['Code', 'Désignation', 'Livré', 'Accepté', 'Refusé', 'Manquant'], ...lines.map(l => [l.code, A(l.code).name, l.out, l.out, 0, 0])]);
+  const importFile = f => readSheet(f, rows => {
+    const { out, errors } = parseImport(rows, lines.map(l => l.code), [['d', 'livré'], ['a', 'accepté'], ['r', 'refusé'], ['m', 'manquant']]); let n = 0;
+    setQ(s => { const ns = { ...s }; lines.forEach(l => { const o = out[l.code]; if (!o) return; n++; ns[l.i] = { ...ns[l.i], ...Object.fromEntries(Object.entries(o).filter(([, x]) => x != null)) }; }); return ns; });
+    setImp({ n: lines.filter(l => out[l.code]).length, errors });
+  });
+  // Références des unités acceptées : générées à la suite des références existantes et de celles déjà saisies
+  const genRefs = i => { const n = +q[i].a || 0, used = Object.entries(q).filter(([k]) => +k !== i).flatMap(([, x]) => parseRefs(x.refs)); setL(i, { refs: nextRefs(n + used.length).filter(x => !used.includes(x)).slice(0, n).join(', ') }); };
   const setL = (i, patch, auto) => setQ(s => {
     const n = { ...s[i], ...patch };
     if (auto) { const d = +n.d || 0, r = +n.r || 0; n.m = Math.max(0, auto - d); n.a = Math.max(0, d - r); }
@@ -329,6 +350,7 @@ function ReceptionForm({ id }) {
   });
   const num = (l, k, auto) => <input type="number" min="0" value={q[l.i][k]} onChange={e => setL(l.i, { [k]: e.target.value }, auto)} className={`${INP} font-semibold`} />;
   const submit = () => {
+    if (m1Frozen()) return toast(frozenMsg());
     const bl = head.bl.trim(), a1 = head.ag1.trim(), a2 = head.ag2.trim();
     if (!a1 || !a2) return toast('Présence de deux agents requise à TNR : renseignez les deux agents (le dossier reste ouvert).');
     if (!bl || !head.blFile) return toast('Renseignez le n° du bon de livraison et importez son fichier.');
@@ -341,7 +363,9 @@ function ReceptionForm({ id }) {
       if (r > 0 && !v.fr) return toast(`${a.name} : joignez le justificatif du refus.`);
       if (m > 0 && !v.fm) return toast(`${a.name} : joignez le justificatif du manque.`);
       if (a.perishable && ac > 0 && !v.x) return toast(`${a.name} : date de péremption du lot obligatoire.`);
-      res.push({ i, code: l.code, expected: out, delivered: d, accepted: ac, refused: r, missing: m, fRef: v.fr, fMiss: v.fm, dlc: v.x });
+      let refs = [];
+      if (isSerial(a) && ac > 0) { refs = parseRefs(v.refs); if (refs.length !== ac) return toast(`${a.name} : ${refs.length} référence(s) pour ${ac} unité(s) acceptée(s). Saisissez-les ou « Générer automatiquement ».`); const dup = refs.find(r => UNIT(r)); if (dup) return toast(`La référence ${dup} existe déjà.`); }
+      res.push({ i, code: l.code, expected: out, delivered: d, accepted: ac, refused: r, missing: m, fRef: v.fr, fMiss: v.fm, dlc: v.x, refs });
     }
     const rid = newId('REC');
     res.forEach(x => {
@@ -352,6 +376,7 @@ function ReceptionForm({ id }) {
         a.price = Math.round((tot * a.price + x.accepted * l.price) / (tot + x.accepted));
         addStock(a, 'M1', x.accepted);
         a.lots.push({ lot: `LOT-${rid.slice(-4)}-${x.code.slice(-3)}`, arrival: TODAY, expiry: x.dlc, qty: x.accepted });
+        x.refs.forEach(ref => ROULANT.push({ ref, code: x.code, store: 'M1', state: 'Utilisable', flight: '', uses: 0, repairs: 0, hist: [{ d: now(), t: `Réception fournisseur ${rid} (${b.id})`, by: me() }] }));
         logMove(rid, `${repl ? 'Livraison de remplacement' : 'Réception achat'} (${b.id})`, x.code, 'M1', x.accepted);
       }
     });
@@ -362,6 +387,8 @@ function ReceptionForm({ id }) {
   };
   return (
     <>
+      <ImportBar onTemplate={template} onFile={importFile} />
+      {imp && (imp.errors.length ? <Danger className="p-2.5"><strong>{imp.n} ligne(s) du BL importée(s)</strong>{imp.errors.map((x, k) => <div key={k}>{x}</div>)}</Danger> : <Box className="bg-emerald-50 border-emerald-200 text-emerald-900"><strong>{imp.n} ligne(s) du BL importée(s)</strong></Box>)}
       <SecHead n={1} t="Bon de livraison & agents présents" />
       <Grid>
         <Field label="N° du bon de livraison"><Input {...bind('bl')} /></Field>
@@ -384,6 +411,7 @@ function ReceptionForm({ id }) {
                 <Field label="Manquant">{num(l, 'm')}</Field>
                 {a.perishable ? <Field label="Date de péremption du lot"><input type="date" value={q[l.i].x} onChange={e => setL(l.i, { x: e.target.value })} className={INP} /></Field> : <div />}
               </div>
+              {isSerial(a) && <Field label="Références des unités acceptées (une par unité, séparées par des virgules)"><div className="flex gap-2"><input value={q[l.i].refs} onChange={e => setL(l.i, { refs: e.target.value })} className={`${INP} font-mono`} placeholder="CHR-0100, CHR-0101…" /><Mini className="shrink-0" on={() => genRefs(l.i)}>Générer automatiquement</Mini></div></Field>}
               <div className="grid sm:grid-cols-2 gap-2">
                 <Field label="Justificatif du refus (si refus)"><FileInput onChange={f => setL(l.i, { fr: f })} /></Field>
                 <Field label="Justificatif du manque (si manquant)"><FileInput onChange={f => setL(l.i, { fm: f })} /></Field>

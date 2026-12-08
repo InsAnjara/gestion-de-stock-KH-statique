@@ -1,30 +1,29 @@
 // Utilitaires & règles métier (reprises du prototype, sans HTML).
 import {
-  TODAY, ISO_3M, STORES_META, ESCALES, ARTICLES, PARTNERS, DELEGATIONS, ENVOIS, MOVEMENTS, BCS, ETATS, LAST_COUNT,
-  DAS, OFFERS, FLIGHTS, DOT_STD, CONSO, URG_ALLOW, RECEPTIONS, REQ_PREST, DEM_ESC, PERTES, WEEK
+  parseFr, TODAY, ISO_3M, STORES_META, ESCALES, ARTICLES, PARTNERS, DELEGATIONS, ENVOIS, MOVEMENTS, BCS, ETATS, LAST_COUNT,
+  DAS, OFFERS, FLIGHTS, URG_ALLOW, RECEPTIONS, REQ_PREST, DEM_ESC, PERTES, WEEK, RIGHTS, RECOVERIES, ROULANT, COUNT_PLAN,
+  frToDate, consoAt, rotLegs, rotRoute, personsFor, stdFor, INVENTAIRES
 } from '../data/db';
-import { state } from '../store';
+import { state, toast, done } from '../store';
 
 // ----- Rôles & menus -----
 const MENU_MAGASIN = [
   { section: 'Pilotage', items: [['dashboard', 'Tableau de bord'], ['mouvements', 'Historique & corrections']] },
   { section: 'Stock', items: [['stocks', 'Stocks TNR & prestataire'], ['stocks_escales', 'Stocks escales'], ['articles', 'Articles & lots'], ['roulant', 'Matériel roulant & linge'], ['partenaires', 'Fournisseurs & prestataires']] },
   { section: 'Approvisionnement', items: [['achats', "Demandes d'achat & offres"], ['reception', 'Réceptions fournisseur']] },
-  { section: 'Transferts', items: [['transfert_prest', 'Livraisons prestataire'], ['dotation_escale', 'Dotations escales']] },
+  { section: 'Transferts & sorties', items: [['transfert_prest', 'Livraisons prestataire'], ['dotation_escale', 'Dotations escales'], ['sorties', 'Sorties de stock']] },
   { section: 'Vols', items: [['vols', 'Programme & dotations vols'], ['recuperations', 'Récupérations après vol'], ['urgences', 'Compléments urgents']] },
-  { section: 'Contrôle', items: [['perimes', 'Périmés & retirés (registre)'], ['inventaire', 'Inventaires & comptages']] }
+  { section: 'Contrôle', items: [['perimes', 'Périmés & retirés (registre)'], ['inventaire', 'Inventaires & comptages'], ['calendrier', 'Calendrier des comptages']] }
 ];
 const MENU_RESP = MENU_MAGASIN.map(g => ({ ...g, items: g.items.filter(i => i[0] !== 'dashboard') })); // le responsable a ses tableaux de bord
-const RESP_MENU = [{ section: 'Pilotage du responsable', items: [['tdb', 'Tableaux de bord']] }, ...MENU_RESP, { section: 'Supervision', items: [['pertes', 'Indicateurs de perte'], ['rapprochement', 'États du lundi (prestataire)'], ['comptes', 'Comptes & suppléants']] }];
 export const ROLES = {
   magasinier: { user: 'Rakoto J. (Magasinier)', home: 'dashboard', menu: MENU_MAGASIN },
-  responsable: { user: 'Rabe H. (Responsable)', home: 'tdb', menu: RESP_MENU },
-  magasinier_s: { user: 'Rasoa M.', supp: 'Magasinier', home: 'dashboard', menu: MENU_MAGASIN },
-  responsable_s: { user: 'Andriamanana T.', supp: 'Responsable du magasin', home: 'tdb', menu: RESP_MENU },
-  escale: { user: "Chef d'escale", home: 'escale_home', menu: [{ section: 'Escale', items: [['escale_home', 'Stock & notifications'], ['vols_escale', 'Programme des vols'], ['dotation_escale', 'Demandes de dotation'], ['receptions_dest', 'Réceptions à confirmer'], ['urgences', 'Compléments urgents'], ['inventaire', "Comptages de l'escale"]] }] },
-  prestataire: { user: 'Agent ESD (Prestataire)', home: 'vols', menu: [{ section: 'Vols', items: [['vols', 'Programme & dotations vols'], ['recuperations', 'Récupérations après vol']] }, { section: 'Stock prestataire', items: [['stocks', 'Stocks ESD & roulant'], ['transfert_prest', 'Demandes au magasin central'], ['receptions_dest', 'Réceptions à confirmer'], ['roulant', 'Matériel roulant & linge']] }] },
+  responsable: { user: 'Rabe H. (Responsable)', home: 'tdb', menu: [{ section: 'Pilotage du responsable', items: [['tdb', 'Tableaux de bord']] }, ...MENU_RESP, { section: 'Supervision', items: [['pertes', 'Indicateurs de perte'], ['rapprochement', 'États du lundi (prestataire)'], ['comptes', 'Comptes, rôles & droits']] }] },
+  escale: { user: "Chef d'escale", home: 'escale_home', menu: [{ section: 'Escale', items: [['escale_home', 'Stock & notifications'], ['vols_escale', 'Programme des vols'], ['dotation_escale', 'Demandes de dotation'], ['receptions_dest', 'Réceptions à confirmer'], ['sorties', 'Sorties de stock'], ['recuperations', 'Récupérations après vol'], ['urgences', 'Compléments urgents'], ['inventaire', "Comptages de l'escale"]] }] },
+  prestataire: { user: 'Agent ESD (Prestataire)', home: 'vols', menu: [{ section: 'Vols', items: [['vols', 'Dotations des vols & préparation']] }, { section: 'Stock prestataire', items: [['stocks', 'Stocks ESD & roulant'], ['transfert_prest', 'Demandes au magasin central'], ['receptions_dest', 'Réceptions à confirmer'], ['roulant', 'Matériel roulant & linge']] }] },
   achats: { user: 'Randria K. (Achats)', home: 'achats', menu: [{ section: 'Achats', items: [['achats', 'Demandes reçues & offres'], ['partenaires', 'Fournisseurs'], ['pertes', 'Indicateurs de perte']] }, { section: 'Consultation', items: [['stocks', 'Situation des stocks']] }] },
-  prestations: { user: 'Service PAB', home: 'vols', menu: [{ section: 'Prestations à bord', items: [['vols', 'Dotations standard & estimations'], ['recuperations', 'Récupérations'], ['urgences', 'Compléments urgents']] }] }
+  pab_dot: { user: 'Raharison L. (Resp. des dotations — PAB)', home: 'vols', menu: [{ section: 'Prestations à bord', items: [['vols', 'Rotations & dotations des vols'], ['param_dot', 'Paramétrage des dotations'], ['urgences', 'Compléments urgents'], ['recuperations', 'Récupérations & décisions'], ['sorties', 'Sorties de stock'], ['recuperables', 'Articles récupérables'], ['roulant', 'Roulant & linge (états)']] }, { section: 'Consultation', items: [['stocks', 'Situation des stocks'], ['stocks_escales', 'Stocks escales']] }] },
+  pab_recup: { user: 'Ravelo S. (Intervenant récupération — PAB)', home: 'recuperations', menu: [{ section: 'Récupération après vol (TNR)', items: [['recuperations', 'Récupérations après vol'], ['vols_escale', 'Vols arrivant à TNR']] }] }
 };
 const MENU_TNR = [{ section: 'Escale TNR', items: [['vols_escale', 'Programme des vols'], ['urgences', 'Compléments urgents'], ['stocks', 'Stocks prestataire & central (lecture)']] }];
 export const isTNR = () => state.role === 'escale' && state.escale === 'TNR';
@@ -38,24 +37,49 @@ export const STORE = k => STORES_META.find(s => s.key === k) || { key: k, label:
 export const fmt = n => (Number(n) || 0).toLocaleString('fr-FR');
 export const sum = (arr, f) => arr.reduce((t, x) => t + (Number(f(x)) || 0), 0);
 export const frDate = iso => iso ? iso.split('-').reverse().join('/') : '—';
-export const parseFr = d => { const [dd, mm, yy] = d.slice(0, 10).split('/').map(Number); return new Date(yy, mm - 1, dd); };
+export { parseFr };
 export const addDays = (d, n) => { const x = parseFr(d); x.setDate(x.getDate() + n); return x.toLocaleDateString('fr-FR'); };
 export const now = () => TODAY + ' 14:30';
 export const delegFor = fonction => DELEGATIONS.find(d => d.fonction === fonction && parseFr(d.from) <= parseFr(TODAY) && parseFr(TODAY) <= parseFr(d.to));
-export const isSupp = () => !!ROLES[state.role].supp;
-export const suppActive = () => isSupp() && !!delegFor(ROLES[state.role].supp);
-export const isMag = () => ['magasinier', 'responsable'].includes(state.role) || suppActive();
-export const isResp = () => state.role === 'responsable' || (state.role === 'responsable_s' && suppActive());
-export const canAdmin = () => ['magasinier', 'responsable'].includes(state.role); // titulaires uniquement (articles, seuils, partenaires, PV, comptes)
-export const me = () => state.role === 'escale' ? `Chef d'escale ${state.escale}` : isSupp() ? `${ROLES[state.role].user} pour le compte de ${(delegFor(ROLES[state.role].supp) || {}).titulaire || '—'}` : ROLES[state.role].user;
+// Le suppléant du responsable est un magasinier, pendant une délégation datée
+export const deleg = () => { const d = state.role === 'magasinier' && delegFor('Responsable du magasin'); return d && ROLES.magasinier.user.startsWith(d.suppleant) ? d : null; };
+export const isMag = () => ['magasinier', 'responsable'].includes(state.role);
+export const isResp = () => state.role === 'responsable' || !!deleg();
+export const canAdmin = () => ['magasinier', 'responsable'].includes(state.role);
+export const meName = () => state.role === 'escale' ? `Chef d'escale ${state.escale}` : state.role === 'pab_recup' ? `${ROLES.pab_recup.user} @TNR` : ROLES[state.role].user;
+export const me = () => deleg() ? `${ROLES.magasinier.user} pour le compte de ${deleg().titulaire}` : meName();
+export const can = p => RIGHTS[p].roles.includes(state.role) || (!!deleg() && RIGHTS[p].roles.includes('responsable'));
+// Pendant une délégation : pas d'auto-validation ni de correction, sauf accès temporaire donné dans les droits
+export const selfBlocked = creator => !!deleg() && String(creator || '').startsWith(ROLES.magasinier.user.split(' (')[0]) && !RIGHTS.deleg_self.roles.includes('magasinier');
+export const corrBlocked = () => !!deleg() && !RIGHTS.deleg_corr.roles.includes('magasinier');
+export const isCreator = o => o.createdBy === meName();
 export const escMin = (a, e) => (a.esc[e] || {}).min || 0;
 export const escTarget = (a, e) => (a.esc[e] || {}).target || 0;
 export const mga = n => `${fmt(Math.round(n))} MGA`;
-export const myStores = () => isTNR() ? [] : state.role === 'escale' ? [state.escale] : state.role === 'prestataire' ? ['PREST_ESD', 'PREST_ROUL'] : STORES_META.map(s => s.key);
-export const avail = (a, s) => (a.stocks[s] || 0) - (a.blocked[s] || 0);
-export const addStock = (a, s, q) => { a.stocks[s] = (a.stocks[s] || 0) + q; };
+export const myStores = () => isTNR() ? [] : state.role === 'pab_recup' || state.role === 'pab_dot' ? [] : state.role === 'escale' ? [state.escale] : state.role === 'prestataire' ? ['PREST_ESD', 'PREST_ROUL'] : STORES_META.map(s => s.key);
+export const avail = (a, s) => (a.stocks[s] || 0) - (a.blocked[s] || 0) - ((a.hold || {})[s] || 0);
+// Sortie de stock : les articles « récupérés » sortent toujours en premier (avant le FEFO du reste du stock)
+export function takeStock(a, s, q) { addStock(a, s, -q); const r = (a.recov || {})[s] || 0; if (r) a.recov[s] = Math.max(0, r - q); return Math.min(r, q); }
+export const recovOf = (a, s) => (a.recov || {})[s] || 0;
+// Inventaire annuel M1 en phase 3 : toute entrée / sortie du magasin central est bloquée (objet mutable : id de l'inventaire ou null)
+export const FREEZE = { id: null };
+export const m1Frozen = (store = 'M1') => store === 'M1' && !!FREEZE.id;
+export const frozenMsg = () => `Magasin central gelé : inventaire annuel ${FREEZE.id} en phase 3 (comptage du service financier). Aucune entrée ni sortie M1, même urgente.`;
+export const addStock = (a, s, q, lot) => { a.stocks[s] = (a.stocks[s] || 0) + q; if (q && ESCALES.includes(s)) escLotMove(a, s, q, lot); };
+// Lots en escale : entrée avec le lot de l'envoi (ou de la récupération) ; sortie : récupérés d'abord, puis péremption la plus proche
+function escLotMove(a, s, q, lot) {
+  a.elots = a.elots || {}; const L = a.elots[s] = a.elots[s] || [];
+  if (q > 0) { (a.lastIn = a.lastIn || {})[s] = { price: (lot && lot.price) || a.price, date: TODAY };
+    const ex = lot && L.find(x => x.lot === lot.lot && !!x.rec === !!lot.rec); if (ex) ex.qty += q; else L.push({ lot: (lot && lot.lot) || 'NON-RÉF', arrival: TODAY, expiry: (lot && lot.expiry) || '', qty: q, rec: !!(lot && lot.rec) }); return; }
+  let left = -q;
+  escLots(a, s).forEach(x => { const t = Math.min(left, x.qty); x.qty -= t; left -= t; });
+  a.elots[s] = L.filter(x => x.qty > 0);
+}
+export const escLots = (a, s) => [...((a.elots || {})[s] || [])].sort((x, y) => (y.rec ? 1 : 0) - (x.rec ? 1 : 0) || (x.expiry || '9999').localeCompare(y.expiry || '9999'));
+export const nextExpiry = (a, s) => ((a.elots || {})[s] || []).map(x => x.expiry).filter(Boolean).sort()[0] || '';
+export const lotExpiry = (code, lot) => (A(code).lots.find(x => x.lot === lot) || {}).expiry || '';
 export const cover = a => a.avgDaily > 0 ? Math.floor(avail(a, 'M1') / a.avgDaily) + ' j' : 'non calculable';
-export const transitLeft = l => Math.max(0, l.qty - (l.received || 0) - (l.refused || 0));
+export const transitLeft = l => Math.max(0, l.qty - (l.received || 0) - (l.refused || 0) - (l.lost || 0));
 export const transitTo = (code, store) => sum(ENVOIS.filter(e => ['En transit', 'Partiellement reçu'].includes(e.status) && e.dest === store), e => sum(e.lines.filter(l => l.code === code), transitLeft));
 export const byArrival = (x, y) => parseFr(x.arrival) - parseFr(y.arrival);
 export const sortedLots = code => [...A(code).lots].filter(l => l.qty > 0).sort(byArrival);
@@ -68,8 +92,18 @@ export const nextMoveNo = () => ++MSEQ;
 export function logMove(doc, type, code, store, qty) { MOVEMENTS.unshift({ n: ++MSEQ, doc, date: now(), type, code, store, qty, by: me() }); }
 export const DATE_RE = /^\d{2}\/\d{2}\/\d{4}$/;
 
+// ----- Brouillons : suppression réservée au créateur -----
+const DRAFT_SRC = { da: DAS, offre: OFFERS, envoi: ENVOIS, inv: INVENTAIRES, recup: RECOVERIES, des: DEM_ESC };
+export function deleteDraft(kind, id) {
+  const arr = DRAFT_SRC[kind], i = arr.findIndex(x => x.id === id), o = arr[i];
+  if (!o) return;
+  if (!isCreator(o)) return toast('Suppression réservée au créateur du brouillon.');
+  if (kind === 'envoi' && o.src) { const d = [...REQ_PREST, ...DEM_ESC].find(x => x.id === o.src); if (d) { d.status = d.escale ? 'Non traitée' : 'Nouvelle'; delete d.env; } }
+  arr.splice(i, 1); done(`${id} supprimé (brouillon).`);
+}
+
 // ----- Notifications (une boîte par rôle) -----
-export const bellKey = () => ['magasinier', 'responsable', 'magasinier_s', 'responsable_s'].includes(state.role) ? 'M1' : state.role === 'escale' ? state.escale : state.role === 'prestataire' ? 'PREST' : state.role === 'achats' ? 'ACHATS' : 'PAB';
+export const bellKey = () => ['magasinier', 'responsable'].includes(state.role) ? 'M1' : state.role === 'escale' ? state.escale : state.role === 'prestataire' ? 'PREST' : state.role === 'achats' ? 'ACHATS' : 'PAB';
 
 // ----- Achats -----
 export const daOpen = d => !d.archived && !['Brouillon', 'À approuver'].includes(d.status);
@@ -105,8 +139,28 @@ export function computeAlerts(acts = {}) {
     ESCALES.forEach(e => { if (escMin(a, e) && avail(a, e) < escMin(a, e)) out.push({ lvl: 'amber', tag: `Stock bas ${e}`, txt: `${e} — ${a.name} : ${fmt(avail(a, e))} (seuil ${escMin(a, e)}, stock cible ${escTarget(a, e)})`, store: e, code: a.code }); });
     a.lots.forEach(l => { if (l.expiry && l.qty > 0 && l.expiry <= ISO_3M) out.push({ lvl: l.expiry < '2026-12-17' ? 'red' : 'amber', tag: 'Péremption < 3 mois', txt: `${a.code} lot ${l.lot} : ${fmt(l.qty)} ${a.unit}, DLC ${frDate(l.expiry)}`, act: isMag() && acts.isolate ? { label: 'Isoler', run: () => acts.isolate(a.code, l.lot) } : null }); });
   });
+  planAlerts(acts).forEach(x => out.push(x));
+  ESCALES.forEach(e => ARTICLES.forEach(a => { const lots = escLots(a, e).filter(x => x.expiry && x.expiry <= ISO_3M); if (!lots.length) return;
+    const d = lots.map(x => x.expiry).sort()[0], q = sum(lots, x => x.qty);
+    out.push({ lvl: d < '2026-12-17' ? 'red' : 'amber', tag: `Péremption escale ${e}`, txt: `${e} — ${a.name} : ${fmt(q)} ${a.unit} à péremption < 3 mois (lot ${lots[0].lot}, ${frDate(d)})`, store: e, code: a.code,
+      act: acts.sortie && (isResp() || (state.role === 'escale' && state.escale === e)) ? { label: 'Rapatrier vers M1', run: () => acts.sortie(e, 'Risque de péremption → magasin central', a.code) } : null }); }));
   BCS.filter(b => ['Commandé', 'Attente remplacement'].includes(b.status) && b.due && parseFr(b.due) < parseFr(TODAY)).forEach(b => out.push({ lvl: 'red', tag: 'Relance achat', txt: `${b.id} (${P(b.supplier).name}) : livraison prévue le ${b.due} dépassée`, act: acts.bc ? { label: 'Voir', run: () => acts.bc(b.id) } : null }));
   ETATS.filter(e => e.status === 'Information attendue').forEach(e => out.push({ lvl: 'red', tag: 'Information attendue', txt: `État du lundi ${STORE(e.store).short} non reçu (dernier état reçu le ${e.last})` }));
+  return out;
+}
+
+// ----- Calendrier des comptages -----
+export const planStatus = p => p.status === 'Planifié' && frToDate(p.date) < frToDate(TODAY) ? 'En retard' : p.status;
+export const canLaunch = p => p.status === 'Planifié' && (isMag() || (state.role === 'escale' && state.escale === p.store));
+export function planAlerts(acts = {}) {
+  const t = frToDate(TODAY), out = [];
+  COUNT_PLAN.filter(p => p.status === 'Planifié').forEach(p => {
+    const days = Math.round((frToDate(p.date) - t) / 864e5), rem = +((p.reminder.match(/\d+/) || [0])[0]);
+    const act = canLaunch(p) && acts.plan ? { label: 'Lancer', run: () => acts.plan(p.id) } : null;
+    if (days < 0) out.push({ lvl: 'red', tag: 'Comptage en retard', txt: `${STORE(p.store).short} — ${p.type.toLowerCase()} prévu le ${p.date}, non réalisé`, store: p.store, act });
+    else if (days === 0) out.push({ lvl: 'amber', tag: 'Comptage à venir', txt: `${STORE(p.store).short} — ${p.type.toLowerCase()} prévu aujourd'hui`, store: p.store, act });
+    else if (rem && days <= rem) out.push({ lvl: 'amber', tag: 'Comptage à venir', txt: `${STORE(p.store).short} — ${p.type.toLowerCase()} le ${p.date} (rappel ${p.reminder})`, store: p.store, act });
+  });
   return out;
 }
 
@@ -138,20 +192,39 @@ export function partnerHistory(id) {
 }
 
 // ----- Vols : dotations, estimations -----
+// Dotation d'une rotation : toutes les étapes (chacune dans sa tranche horaire), calculée sur la capacité max, chargée à TNR sur la 1re étape
+export const ruleMatch = (r, l) => (r.etape === '*' || r.etape === l.route) && (r.service === '*' || r.service === l.service) && (r.type === '*' || r.type === l.type) && (r.ac === '*' || r.ac === l.ac);
+export const ruleSpec = r => (r.etape !== '*' ? 4 : 0) + ['service', 'type', 'ac'].filter(k => r[k] !== '*').length;
+export function legRatios(cv, l) {
+  const m = { ...(cv.conso[l.service] || {}) }, best = {};
+  (cv.rules || []).filter(r => ruleMatch(r, l)).forEach(r => { if (!best[r.code] || ruleSpec(r) > ruleSpec(best[r.code])) best[r.code] = r; });
+  Object.values(best).forEach(r => m[r.code] = r.r);
+  return m;
+}
+export function dotationLegs(f) {
+  if (!f.load) return [];
+  const cv = consoAt(f.date);
+  return rotLegs(f).map(l => ({ f: l, persons: personsFor(l), lines: Object.entries(legRatios(cv, l)).filter(([, r]) => r > 0).map(([code, r]) => ({ code, qty: Math.ceil(personsFor(l) * r) })) }));
+}
 export function dotationFor(f) {
-  if (!f.fromTNR) return [];
-  const std = DOT_STD.filter(s => s.ac === f.ac).slice(-1)[0], m = {};
+  if (!f.load) return [];
+  const m = {}, std = stdFor(f);
   (std ? std.lines : []).forEach(l => m[l.code] = (m[l.code] || 0) + l.qty);
-  Object.entries(CONSO[f.service] || {}).forEach(([c, r]) => m[c] = (m[c] || 0) + Math.ceil(f.pax * r));
+  dotationLegs(f).forEach(L => L.lines.forEach(l => m[l.code] = (m[l.code] || 0) + l.qty));
   return Object.entries(m).map(([code, qty]) => ({ code, qty }));
 }
 export const qtyIn = (lines, code) => ((lines || []).find(l => l.code === code) || {}).qty || 0;
 export const estimate = (dates, code) => sum(FLIGHTS.filter(f => dates.includes(f.date)), f => qtyIn(dotationFor(f), code));
 export const used = (dates, code) => sum(FLIGHTS.filter(f => dates.includes(f.date) && f.prepared), f => qtyIn(f.prepared, code));
 export const allow = (dates, code) => sum(dates, d => URG_ALLOW[d + '|' + code]);
-FLIGHTS.forEach(f => { if (f.fromTNR && parseFr(f.date) <= parseFr(TODAY)) f.prepared = dotationFor(f); });
+FLIGHTS.forEach(f => { if (f.load && parseFr(f.date) <= parseFr(TODAY)) f.prepared = dotationFor(f); });
+// FICTIF : chariots à bord des rotations du jour pas encore revenues (références visibles à la récupération)
+FLIGHTS.filter(f => f.date === TODAY && f.load && !RECOVERIES.some(r => r.flightId === rotLegs(f).slice(-1)[0].id)).forEach(f => { const q = qtyIn(dotationFor(f), 'ART-088');
+  ROULANT.filter(u => u.store === 'PREST_ROUL' && u.state === 'Utilisable' && !u.flight).slice(0, q).forEach(u => { u.flight = f.id; u.uses++; u.hist.unshift({ d: `${TODAY} ${f.dep}`, t: `Chargé à bord ${f.num} (${rotRoute(f)})`, by: 'Agent ESD (Prestataire)' }); }); f.roulRefs = ROULANT.filter(u => u.flight === f.id).map(u => u.ref); });
 export const myFlight = f => isTNR() ? f.fromTNR : f.route.includes(state.escale); // une escale ne voit que ses vols
 export const flightLabel = f => `${f.num} ${f.route} (${f.date.slice(0, 5)} ${f.dep})`;
+export const mySite = () => state.role === 'pab_recup' ? 'TNR' : state.escale;
+export const isPast = f => parseFr(f.date) < parseFr(TODAY) || (f.date === TODAY && f.dep <= '14:30');
 
 // ----- Tableaux de bord -----
 export const storeValue = k => sum(ARTICLES, a => (a.stocks[k] || 0) * a.pricePrev);

@@ -1,13 +1,15 @@
 // Structure de l'application : bandeau, menu latéral, modales (générique, cas d'utilisation, plomb), toast.
 import { useState } from 'react';
 import { state, refresh, set, openModal, closeModal, toast } from '../store';
-import { NOTIFS, USE_CASES } from '../data/db';
-import { ROLES, roleMenu, roleHome, isSupp, delegFor, bellKey, isMag, myStores, now, neededCodes, requested, validatedQty, lineStatus } from '../lib/helpers';
-import { BCS, OFFERS, DAS, REQ_PREST, ENVOIS, DEM_ESC, URGENTS, RECOVERIES, REGISTRE, SUGGESTED, TODAY } from '../data/db';
+import { NOTIFS, USE_CASES, ESCALES, RIGHTS, SORTIES } from '../data/db';
+import { ROLES, roleMenu, roleHome, deleg, can, FREEZE, frozenMsg, bellKey, isMag, myStores, now, neededCodes, requested, validatedQty, lineStatus } from '../lib/helpers';
+import { BCS, OFFERS, DAS, REQ_PREST, ENVOIS, DEM_ESC, URGENTS, RECOVERIES, REGISTRE, SUGGESTED } from '../data/db';
+import { recupTodo } from '../views/recup';
+import { sortieTodo } from '../views/sorties';
 import { navigate, switchRole } from '../lib/nav';
 
 // ----- Bandeau supérieur -----
-const ROLE_OPTS = [['magasinier', 'Magasinier (TNR M1)'], ['responsable', 'Responsable du magasin'], ['magasinier_s', 'Magasinier suppléant (Rasoa M.)'], ['responsable_s', 'Responsable suppléant (Andriamanana T.)'], ['escale', "Chef d'escale"], ['prestataire', 'Prestataire restauration (ESD / Roulant)'], ['achats', 'Service des achats'], ['prestations', 'Service prestations à bord']];
+const ROLE_OPTS = [['magasinier', 'Magasinier (TNR M1)'], ['responsable', 'Responsable du magasin'], ['escale', "Chef d'escale"], ['prestataire', 'Prestataire restauration (ESD / Roulant)'], ['achats', 'Service des achats'], ['pab_dot', 'PAB — Responsable des dotations'], ['pab_recup', 'PAB — Intervenant de récupération après vol']];
 const SEL = 'touch-target bg-white text-xs sm:text-sm font-semibold text-slate-900 rounded-md px-2.5 py-1.5 border border-slate-200 focus:outline-none cursor-pointer';
 const myNotifs = () => NOTIFS.filter(n => n.to === bellKey());
 function openNotifs() {
@@ -35,7 +37,7 @@ export function Header() {
             <div className="leading-tight">
               <div className="flex items-center gap-1.5">
                 <span className="font-semibold text-sm text-slate-900">Commissariat &amp; Stock</span>
-                <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">React v4.8</span>
+                <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">React v5.4</span>
               </div>
               <p className="text-[11px] text-slate-500 hidden sm:block">Frappe UI • Prestations à Bord</p>
             </div>
@@ -45,7 +47,7 @@ export function Header() {
             <select value={state.role} onChange={e => switchRole(e.target.value)} className={SEL}>{ROLE_OPTS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
             {state.role === 'escale' && (
               <select value={state.escale} onChange={e => { state.escale = e.target.value; state.view = roleHome(); refresh(); }} className={SEL}>
-                {['NOS', 'DIE', 'TMM', 'TNR'].map(e => <option key={e} value={e}>Escale {e}</option>)}
+                {[...ESCALES, 'TNR'].map(e => <option key={e} value={e}>Escale {e}</option>)}
               </select>
             )}
           </div>
@@ -56,7 +58,7 @@ export function Header() {
             <span className="hidden md:inline">Notifications</span>
             {unread > 0 && <span className="min-w-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-bold text-center">{unread}</span>}
           </button>
-          <button type="button" onClick={() => set({ ucOpen: true })} className="touch-target flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 text-white hover:bg-slate-800"><span>27 Use Cases</span></button>
+          <button type="button" onClick={() => set({ ucOpen: true })} className="touch-target flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 text-white hover:bg-slate-800"><span>Use Cases</span></button>
           <button type="button" title="Simuler coupure réseau" onClick={() => { state.offline = !state.offline; toast(state.offline ? 'Mode hors ligne : saisie sur carnets numérotés.' : 'Connexion rétablie : 3 pièces rapprochées, 1 quantité divergente à vérifier, aucun double mouvement.'); }}
             className="touch-target flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100">
             <span className={state.offline ? 'w-2 h-2 rounded-full bg-amber-500 animate-pulse' : 'w-2 h-2 rounded-full bg-emerald-500'} />
@@ -92,8 +94,9 @@ function badgeFor(id) {
     case 'transfert_prest': return isMag() ? REQ_PREST.filter(d => d.status === 'Nouvelle').length + ENVOIS.filter(e => e.kind === 'PREST' && e.status === 'Brouillon').length : 0;
     case 'dotation_escale': return isMag() ? DEM_ESC.filter(d => d.status === 'Non traitée').length : 0;
     case 'receptions_dest': return ENVOIS.filter(e => myStores().includes(e.dest) && ['En transit', 'Partiellement reçu'].includes(e.status)).length;
-    case 'urgences': return URGENTS.filter(u => u.status === 'En attente' && (r !== 'escale' || u.escale === state.escale)).length;
-    case 'recuperations': return RECOVERIES.filter(x => x.date === TODAY && x.status === 'Saisie').length;
+    case 'urgences': return r === 'escale' ? URGENTS.filter(u => u.escale === state.escale && u.status === 'En attente').length : can('urg_valid') ? URGENTS.filter(u => u.status === 'En attente').length : 0;
+    case 'recuperations': return RECOVERIES.filter(x => (r !== 'pab_recup' || x.site === state.escale) && recupTodo(x)).length;
+    case 'sorties': return SORTIES.filter(x => (r !== 'escale' || x.store === state.escale) && sortieTodo(x)).length;
     case 'perimes': return REGISTRE.filter(x => x.status !== 'Exécuté').length;
     case 'inventaire': return isMag() ? SUGGESTED.length : 0;
     default: return 0;
@@ -137,12 +140,15 @@ export function Sidebar() {
   );
 }
 
+// Bandeau : gel du magasin central (inventaire annuel phase 3) + délégation du responsable
 export function SuppBanner() {
-  if (!isSupp()) return null;
-  const d = delegFor(ROLES[state.role].supp);
-  return d
-    ? <div className="p-2.5 rounded-lg bg-blue-50 border border-blue-200 text-blue-900 text-xs">Délégation active ({d.id}) : {ROLES[state.role].user} valide pour le compte de <strong>{d.titulaire}</strong> jusqu'au {d.to}. Droits réduits : pas de création d'article, de seuil, de partenaire, de correction ni de PV.</div>
-    : <div className="p-2.5 rounded-lg danger-box text-xs">Aucune délégation active aujourd'hui pour {ROLES[state.role].user} : consultation seulement.</div>;
+  const d = deleg(), fr = FREEZE.id && ['magasinier', 'responsable', 'pab_dot', 'prestataire'].includes(state.role);
+  return (
+    <>
+      {fr && <div className="p-2.5 rounded-lg danger-box text-xs font-semibold">{frozenMsg()}</div>}
+      {d && <div className="p-2.5 rounded-lg bg-blue-50 border border-blue-200 text-blue-900 text-xs">Délégation {d.id} : {ROLES.magasinier.user} remplace <strong>{d.titulaire}</strong> (responsable du magasin) jusqu'au {d.to}. {RIGHTS.deleg_self.roles.includes('magasinier') ? 'Accès temporaire : auto-validation autorisée.' : 'Auto-validation bloquée (ses propres demandes et comptages).'} {RIGHTS.deleg_corr.roles.includes('magasinier') ? 'Accès temporaire : corrections autorisées.' : 'Corrections bloquées.'}</div>}
+    </>
+  );
 }
 
 // ----- Modal générique -----
@@ -175,7 +181,7 @@ export function UcModal() {
     <div className="fixed inset-0 bg-slate-900/50 z-40 flex items-center justify-center p-2 sm:p-4">
       <div className="frappe-card max-w-5xl w-full max-h-[90vh] flex flex-col overflow-hidden">
         <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 bg-slate-50">
-          <div><h2 className="text-base font-bold text-slate-900">Référentiel des 27 cas d'utilisation (paquets A → H)</h2><p className="text-xs text-slate-500">Cliquez sur un cas pour voir le scénario et l'ouvrir dans le prototype.</p></div>
+          <div><h2 className="text-base font-bold text-slate-900">Référentiel des cas d'utilisation (paquets A → H)</h2><p className="text-xs text-slate-500">Cliquez sur un cas pour voir le scénario et l'ouvrir dans le prototype.</p></div>
           <button type="button" onClick={close} className="touch-target px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-bold text-slate-700">✕ Fermer</button>
         </div>
         <div className="p-3 border-b border-slate-200 grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs bg-white">

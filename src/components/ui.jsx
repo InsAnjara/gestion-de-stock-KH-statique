@@ -1,8 +1,9 @@
 // Composants d'interface réutilisables (style Frappe UI low-fi).
-import { Fragment, useState } from 'react';
+import { Fragment, useRef, useState } from 'react';
 import { state, refresh, setTab, closeModal } from '../store';
 import { navigate } from '../lib/nav';
 import { A, activeCodes, sortedLots, frDate } from '../lib/helpers';
+import { downloadCsv, downloadSheet, readSheet, parseLines } from '../lib/files';
 
 export const C = {
   pri: 'touch-target px-3.5 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800',
@@ -28,6 +29,8 @@ export function Pill({ children }) {
   if (/conforme|clôtur|^validé|validée|affectée|exécut|^traitée|actif|rapproch|en service|^reçu|^bc |effectuée|^ok$/i.test(t)) c = 'bg-emerald-100 text-emerald-800';
   if (/écart(?! justifié)|refus|manquant|attendue|inutilisable|rupture|inactif|non conforme|^alerte/i.test(t)) c = 'bg-red-100 text-red-800';
   if (/brouillon|figée|prévue/i.test(t)) c = 'bg-slate-100 text-slate-600';
+  if (/^à |attendue|demandée|à confirmer|^gel|phase/i.test(t)) c = 'bg-amber-100 text-amber-800';
+  if (/récupéré/i.test(t)) c = 'bg-violet-100 text-violet-800';
   return <span className={`inline-block px-2 py-0.5 rounded-full text-[11px] font-semibold whitespace-nowrap ${c}`}>{t}</span>;
 }
 export const Mono = ({ children }) => <span className="font-mono font-bold text-slate-900">{children}</span>;
@@ -65,11 +68,15 @@ export function Card({ title, extra, children }) {
 
 // heads : libellés ; préfixe '>' = colonne numérique alignée à droite.
 // rows : tableau de cellules, ou { c: cellules, on: clic, cls: classe }.
+// « ⤓ Exporter » : export CSV du tableau affiché (masqué en CSS si le tableau contient une saisie).
 export function Table({ heads, rows, empty = 'Aucun élément' }) {
   const right = h => typeof h === 'string' && h[0] === '>';
+  const ref = useRef(null);
+  const exp = () => downloadCsv(`export_${state.view}.csv`, [...ref.current.querySelectorAll('tr')].map(tr => [...tr.children].map(td => td.innerText.replace(/\s+/g, ' ').trim())));
   return (
-    <div className="border border-slate-200 rounded-lg overflow-hidden bg-white">
-      <div className="overflow-x-auto">
+    <div className="tbl-wrap border border-slate-200 rounded-lg overflow-hidden bg-white">
+      {rows.length > 0 && <div className="tbl-exp flex justify-end px-2 py-1 bg-slate-50/70 border-b border-slate-200"><button type="button" onClick={exp} className="text-[10px] font-semibold text-slate-500 hover:text-slate-900">⤓ Exporter</button></div>}
+      <div className="overflow-x-auto" ref={ref}>
         <table className="w-full text-left text-xs">
           <thead className="bg-slate-50 border-b border-slate-200 text-[10px] uppercase text-slate-500">
             <tr>{heads.map((h, i) => <th key={i} className={`p-2.5 whitespace-nowrap ${right(h) ? 'text-right' : ''}`}>{right(h) ? h.slice(1) : h}</th>)}</tr>
@@ -233,6 +240,7 @@ export function LineEditor({ cols, rows, setRows }) {
   };
   return (
     <div className="space-y-1.5">
+      {cols.some(c => c.type === 'art') && <LineImportBar cols={cols} rows={rows} setRows={setRows} />}
       <div className="grid grid-cols-12 gap-2 text-[10px] uppercase font-semibold text-slate-500">{cols.map(c => <div key={c.k} className={SPAN[c.span]}>{c.label}</div>)}</div>
       <div className="space-y-1.5">
         {rows.map(r => (
@@ -243,6 +251,24 @@ export function LineEditor({ cols, rows, setRows }) {
         ))}
       </div>
       <button type="button" onClick={() => setRows(rs => [...rs, normRow(cols, {})])} className="px-2.5 py-1 rounded-md bg-slate-100 hover:bg-slate-200 text-[11px] font-semibold">+ Ajouter un article</button>
+    </div>
+  );
+}
+// Import / modèle Excel générique des lignes (colonnes de saisie hors fichier et lot)
+function LineImportBar({ cols, rows, setRows }) {
+  const [msg, setMsg] = useState("Remplit les lignes ; rien n'est validé automatiquement.");
+  const ic = cols.filter(c => !['file', 'lot'].includes(c.type)), head = c => c.type === 'art' ? 'Code' : c.label;
+  const tpl = () => downloadSheet('saisie_lignes', [[...ic.map(head), 'Désignation (info)'], ...readLines(cols, rows).map(r => [...ic.map(c => r[c.k] ?? ''), A(r.code).name])]);
+  const imp = f => readSheet(f, data => {
+    const { out, err } = parseLines(data, ic, head, (ic.find(c => c.type === 'art').codes || activeCodes()));
+    if (out.length) setRows(out.map(r => normRow(cols, r)));
+    setMsg(<><strong>{out.length} ligne(s) importée(s)</strong>{err.length ? ' • rejetées : ' + err.join(' ; ') : ''} — vérifiez puis validez.</>);
+  });
+  return (
+    <div className="flex flex-wrap items-center gap-2 p-2 rounded-lg bg-slate-50 border border-slate-200 text-[11px]">
+      <span className="font-semibold">Import Excel :</span><Mini on={tpl}>Modèle</Mini>
+      <label className={`${C.mini} cursor-pointer`}>Importer<input type="file" accept=".xlsx,.xls,.csv" className="hidden" onChange={e => { imp(e.target.files[0]); e.target.value = ''; }} /></label>
+      <span className="text-slate-500">{msg}</span>
     </div>
   );
 }

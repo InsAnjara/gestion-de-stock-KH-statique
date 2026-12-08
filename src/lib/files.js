@@ -47,3 +47,22 @@ export function parseImport(rows, codes, cols) {
   });
   return { out, errors };
 }
+
+// Import générique d'un éditeur de lignes : en-têtes = libellés des colonnes (« Code » pour l'article).
+// Renvoie { out: [lignes], err: [messages] } ; aucune ligne n'est validée ici.
+export function parseLines(rows, cols, head, codes) {
+  const [h = [], ...data] = rows, artC = cols.find(c => c.type === 'art'), out = [], err = [];
+  const ix = c => h.findIndex(x => String(x).trim().toLowerCase() === head(c).toLowerCase());
+  if (ix(artC) < 0) return { out, err: ['Colonne « Code » introuvable : utilisez le modèle.'] };
+  data.forEach((r, n) => {
+    const o = {};
+    for (const c of cols) {
+      let v = r[ix(c)];
+      if (c.type === 'art') { v = String(v || '').trim().toUpperCase(); if (!codes.includes(v)) return err.push(`ligne ${n + 2} : code ${v || '(vide)'} non autorisé ici`); }
+      else if (!['text', 'date'].includes(c.type)) { v = Number(String(v ?? '').replace(',', '.')) || 0; if (v < 0) return err.push(`ligne ${n + 2} : valeur négative`); }
+      o[c.k] = v;
+    }
+    out.push(o);
+  });
+  return { out, err };
+}

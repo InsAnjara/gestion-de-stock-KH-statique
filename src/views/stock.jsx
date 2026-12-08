@@ -3,22 +3,26 @@ import { useState } from 'react';
 import { state, refresh, openModal, toast, done } from '../store';
 import {
   TOMORROW, TODAY, ARTICLES, ENVOIS, REGISTRE, INVENTAIRES, OFFERS, DAS, BCS, REQ_PREST, DEM_ESC, URGENTS, RECOVERIES,
-  SUGGESTED, LAST_COUNT, VALO_DATE, ESCALES, MOVEMENTS
+  SUGGESTED, LAST_COUNT, VALO_DATE, ESCALES, MOVEMENTS, SORTIES, ROULANT, ISO_3M
 } from '../data/db';
 import {
   A, STORE, fmt, sum, avail, cover, transitTo, me, isMag, isResp, isTNR, canAdmin, mga, parseFr, byArrival, frDate,
-  computeAlerts, lineStatus, escSummary, escMin, escTarget, COUNT_MAX_DAYS, transitLeft
+  computeAlerts, lineStatus, escSummary, escMin, escTarget, COUNT_MAX_DAYS, transitLeft, escLots, nextExpiry, recovOf
 } from '../lib/helpers';
+import { downloadSheet, readSheet, parseImport } from '../lib/files';
 import { navigate } from '../lib/nav';
 import {
-  PageHead, Card, Table, Btn, Mini, Pill, Mono, ArtLabel, LinesTxt, KV, Kpi, Tabs, SearchBox, AlertList, Field, Select, H3, Foot, Check
+  PageHead, Card, Table, Btn, Mini, Pill, Mono, ArtLabel, LinesTxt, KV, Kpi, Tabs, SearchBox, AlertList, Field, Select, H3, Foot, Check, ImportBar, Box, Danger, Note
 } from '../components/ui';
 import { openDaForm, openBc } from './achats';
-import { openIsolateForm } from './controle';
-import { openDemEsc, openEnvoi, openDemEscForm, openUrgentForm } from './envois';
+import { openIsolateForm, openInvForm } from './controle';
+import { openDemEsc, openEnvoi, openDemEscForm } from './envois';
+import { openUrgentForm } from './urgences';
+import { openSortieForm } from './sorties';
+import { isSerial, UnitsTable } from './roulant';
 import { openEtatForm } from './supervision';
 
-export const alertActs = () => ({ da: openDaForm, isolate: openIsolateForm, bc: openBc });
+export const alertActs = () => ({ da: openDaForm, isolate: openIsolateForm, bc: openBc, sortie: openSortieForm, plan: id => openInvForm('', '', '', -1, id) });
 
 // =========================================================================
 // TABLEAU DE BORD (magasinier)
@@ -117,6 +121,12 @@ export function openStockDetail(code, s) {
       <>
         <KV pairs={[['Enregistré', fmt(a.stocks[s] || 0) + ' ' + a.unit], ['Bloqué', fmt(a.blocked[s] || 0)], ['Disponible', fmt(avail(a, s))], ['En transit (entrant)', fmt(transitTo(code, s))], ['Dernier comptage', LAST_COUNT[s] || '—'], ['Unité / carton', `${a.unit} • ${a.packQty}/carton`], ['Couverture M1', cover(a)], ['PMP actuel', mga(a.price)], ['PMP au ' + VALO_DATE, mga(a.pricePrev)], ['Valeur', mga((a.stocks[s] || 0) * a.pricePrev)], ['Périssable', a.perishable ? 'Oui' : 'Non']]} />
         {s === 'M1' && <><H3>Lots</H3><Table heads={['Lot', "Date d'entrée", 'Date de péremption', '>Quantité']} rows={[...a.lots].sort(byArrival).map(l => [<Mono>{l.lot}</Mono>, l.arrival, frDate(l.expiry), fmt(l.qty)])} /></>}
+        {ESCALES.includes(s) && <>
+          <H3>Lots en escale (ordre de sortie : récupérés, puis péremption la plus proche)</H3>
+          <Table heads={['Lot', "Date d'entrée", 'Date de péremption', 'État', '>Quantité']} empty="Aucun lot." rows={escLots(a, s).map(l => [<Mono>{l.lot}</Mono>, l.arrival, l.expiry ? frDate(l.expiry) : '—', <Pill>{l.rec ? 'Récupéré' : 'Normal'}</Pill>, fmt(l.qty)])} />
+          {(a.lastIn || {})[s] && <div className="text-xs text-slate-600">Prix unitaire de la dernière entrée : <strong>{mga(a.lastIn[s].price)}</strong> (le {a.lastIn[s].date})</div>}
+        </>}
+        {isSerial(a) && <><H3>Unités (références)</H3><UnitsTable list={ROULANT.filter(u => u.code === code && u.store === s)} /></>}
         <H3>Mouvements expliquant le solde</H3>
         <Table heads={['Pièce', 'Date', 'Type', '>Qté', 'Auteur']} rows={mv.map(m => [<Mono>{m.doc}</Mono>, m.date, m.type, (m.qty > 0 ? '+' : '') + m.qty, m.by])} />
       </>
@@ -125,13 +135,19 @@ export function openStockDetail(code, s) {
 }
 
 export function EscStockTable({ list }) {
-  const heads = ['Article', 'Unité', ...list.flatMap(e => [`>${e} disponible`, `>${e} en transit`])];
-  const rows = ARTICLES.filter(a => a.active).map(a => [<ArtLabel code={a.code} />, a.unit,
-    ...list.flatMap(e => [
-      <><button type="button" onClick={() => openStockDetail(a.code, e)} className={`font-bold hover:underline ${escMin(a, e) && avail(a, e) < escMin(a, e) ? 'text-red-600' : 'text-blue-700'}`} title="Voir les mouvements">{fmt(avail(a, e))}</button><div className="text-[10px] text-slate-400">seuil {escMin(a, e) || '—'} • cible {escTarget(a, e) || '—'}</div></>,
-      fmt(transitTo(a.code, e))])]);
-  rows.push({ cls: 'bg-slate-50', c: [<strong>Dernier comptage / état</strong>, '', ...list.flatMap(e => [LAST_COUNT[e], ''])] });
-  return <Table heads={heads} rows={rows} />;
+  const one = list.length === 1;
+  const heads = ['Article', 'Unité', ...list.flatMap(e => [`>${e} disponible`, `>${e} en transit`, ...(one ? ['>Bloqué', '>dont récupérés', 'Péremption la plus proche', '>Prix unitaire dernière entrée'] : [])])];
+  const rows = ARTICLES.filter(a => a.active).map(a => {
+    const cells = [<ArtLabel code={a.code} />, a.unit, ...list.flatMap(e => {
+      const ne = nextExpiry(a, e), li = (a.lastIn || {})[e];
+      const qty = <><span className={`font-bold ${escMin(a, e) && avail(a, e) < escMin(a, e) ? 'text-red-600' : 'text-blue-700'}`}>{fmt(avail(a, e))}</span><div className="text-[10px] text-slate-400">seuil {escMin(a, e) || '—'} • cible {escTarget(a, e) || '—'}</div></>;
+      return [one ? qty : <button type="button" onClick={ev => { ev.stopPropagation(); openStockDetail(a.code, e); }} className="hover:underline" title="Lots et mouvements">{qty}</button>, fmt(transitTo(a.code, e)),
+        ...(one ? [fmt(a.blocked[e] || 0), recovOf(a, e) ? <span className="font-bold text-violet-700">{fmt(recovOf(a, e))}</span> : '0', ne ? <span className={ne <= ISO_3M ? 'text-amber-700 font-bold' : ''}>{frDate(ne)}</span> : '—', li ? <>{fmt(li.price)} MGA<div className="text-[10px] text-slate-400">le {li.date}</div></> : '—'] : [])];
+    })];
+    return one ? { on: () => openStockDetail(a.code, list[0]), c: cells } : cells;
+  });
+  rows.push({ cls: 'bg-slate-50', c: [<strong>Dernier comptage / état</strong>, '', ...list.flatMap(e => [LAST_COUNT[e], '', ...(one ? ['', '', '', ''] : [])])] });
+  return <><Table heads={heads} rows={rows} />{one && <Note>Cliquez une ligne : lots de l'escale avec leur date de péremption et mouvements de stock de l'article.</Note>}</>;
 }
 
 // Situation des escales : une ligne par escale, ou une ligne par escale pour un article
@@ -205,8 +221,18 @@ function EscParamsForm() {
     for (const a of arts) for (const e of ESCALES) a.esc[e] = { min: +v[`${a.code}_${e}_min`] || 0, target: +v[`${a.code}_${e}_target`] || 0 };
     done('Seuils et stocks cibles enregistrés.');
   };
+  const [msg, setMsg] = useState(null);
+  const template = () => downloadSheet('seuils_escales', [['Code', 'Désignation', ...ESCALES.flatMap(e => [e + ' seuil', e + ' cible'])], ...arts.map(a => [a.code, a.name, ...ESCALES.flatMap(e => [a.esc[e].min, a.esc[e].target])])]);
+  const importFile = f => readSheet(f, rows => {
+    const cols = ESCALES.flatMap(e => [[`${e}_min`, `${e.toLowerCase()} seuil`], [`${e}_target`, `${e.toLowerCase()} cible`]]);
+    const { out, errors } = parseImport(rows, arts.map(a => a.code), cols); let n = 0; const nv = { ...v };
+    arts.forEach(a => { const o = out[a.code]; if (!o) return; n++; ESCALES.forEach(e => ['min', 'target'].forEach(k => { if (o[`${e}_${k}`] != null) nv[`${a.code}_${e}_${k}`] = o[`${e}_${k}`]; })); });
+    setV(nv); setMsg({ n, errors });
+  });
   return (
     <>
+      <ImportBar onTemplate={template} onFile={importFile} />
+      {msg && (msg.errors.length ? <Danger className="p-2.5"><strong>{msg.n} article(s) importé(s)</strong> • {msg.errors.map((x, i) => <div key={i}>{x}</div>)} — vérifiez puis enregistrez.</Danger> : <Box className="bg-emerald-50 border-emerald-200 text-emerald-900"><strong>{msg.n} article(s) importé(s)</strong> — vérifiez puis enregistrez.</Box>)}
       <Table heads={['Article', ...ESCALES.flatMap(e => [`${e} seuil`, `${e} cible`])]} rows={arts.map(a => [<ArtLabel code={a.code} />,
         ...ESCALES.flatMap(e => ['min', 'target'].map(k => { const key = `${a.code}_${e}_${k}`; return <input type="number" min="0" value={v[key]} onChange={ev => setV(s => ({ ...s, [key]: ev.target.value }))} className="w-20 text-right frappe-input px-2 py-1" />; }))])} />
       <Foot><Btn k="pri" on={save}>Enregistrer les paramètres</Btn></Foot>
@@ -217,17 +243,18 @@ const openEscParams = () => openModal('Seuils & stocks cibles par escale', "Le s
 
 export function EscaleHome() {
   const e = state.escale;
-  const lows = computeAlerts().filter(a => a.store === e);
+  const lows = computeAlerts(alertActs()).filter(a => a.store === e);
   const pend = ENVOIS.filter(x => x.dest === e && x.status === 'En transit').length;
   const dem = DEM_ESC.filter(d => d.escale === e && d.status === 'Non traitée').length;
   const urg = URGENTS.filter(u => u.escale === e && u.status === 'En attente').length;
   return (
     <>
       <PageHead crumb="Escale › Espace escale" title={STORE(e).label} sub={`Dernier comptage / état : ${LAST_COUNT[e]}`}
-        actions={<><Btn k="pri" on={() => openDemEscForm()}>+ Demande de dotation</Btn><Btn k="red" on={() => openUrgentForm()}>+ Complément urgent</Btn></>} />
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        actions={<><Btn k="pri" on={() => openDemEscForm()}>+ Demande de dotation</Btn><Btn on={() => openSortieForm()}>+ Sortie de stock</Btn><Btn k="red" on={() => openUrgentForm()}>+ Complément urgent</Btn></>} />
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         <Kpi label="Envois à réceptionner" val={pend} sub="en transit vers l'escale" view="receptions_dest" color="text-blue-700" />
         <Kpi label="Demandes de dotation" val={dem} sub="non traitées par TNR" view="dotation_escale" color="text-amber-700" />
+        <Kpi label="Sorties à confirmer" val={SORTIES.filter(x => x.store === e && x.status === 'À exécuter').length} sub="« à sortir » notifiées" view="sorties" color="text-amber-700" />
         <Kpi label="Compléments urgents" val={urg} sub="en attente de validation" view="urgences" color="text-red-700" />
       </div>
       <Card title="Alertes stock de l'escale" extra={lows.length > 0 && <Mini on={() => openDemEscForm(true)}>Créer une demande de dotation</Mini>}><AlertList list={lows} /></Card>

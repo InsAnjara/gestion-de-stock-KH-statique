@@ -1,6 +1,6 @@
-// Supervision : indicateurs de perte, états du lundi du prestataire, comptes & suppléants.
+// Supervision : indicateurs de perte, états du lundi du prestataire, comptes, rôles & droits.
 import { state, openModal, toast, done, refresh } from '../store';
-import { TODAY, PERTES, ETATS, SIGNALEMENTS, ARTICLES, LAST_COUNT, NOTIFS, USERS, DELEGATIONS, VALO_DATE } from '../data/db';
+import { TODAY, PERTES, ETATS, SIGNALEMENTS, ARTICLES, LAST_COUNT, NOTIFS, USERS, DELEGATIONS, VALO_DATE, RIGHTS, ROLE_COLS } from '../data/db';
 import { A, P, STORE, fmt, sum, mga, now, parseFr, addDays, delegFor, DATE_RE } from '../lib/helpers';
 import { downloadCsv } from '../lib/files';
 import { PageHead, Card, Table, Btn, Mini, Pill, Mono, ArtLabel, Kpi, Field, Input, Select, Foot, Danger, LineEditor, useLines, useForm } from '../components/ui';
@@ -80,40 +80,52 @@ export const openEtatForm = store => openModal("Transmettre l'état du lundi", '
 // =========================================================================
 export function Comptes() {
   const adm = state.role === 'responsable';
+  const toggleRight = (k, r) => { const L = RIGHTS[k].roles, i = L.indexOf(r); if (i >= 0) L.splice(i, 1); else L.push(r); refresh(); toast(`Droit « ${RIGHTS[k].label} » ${i >= 0 ? 'retiré à' : 'donné à'} ${ROLE_COLS.find(x => x[0] === r)[1]}.`); };
+  const dst = d => parseFr(d.from) <= parseFr(TODAY) && parseFr(TODAY) <= parseFr(d.to) ? 'Active' : parseFr(d.from) > parseFr(TODAY) ? 'Prévue' : 'Terminée';
   return (
     <>
-      <PageHead crumb="Paramètres › Utilisateurs & rôles" title="Comptes, droits & suppléants" sub="Compte personnel par agent. Le magasinier et le responsable ont chacun un suppléant aux droits réduits, qui valide à leur place uniquement pendant une délégation datée. Chaque validation porte la mention « pour le compte de »."
+      <PageHead crumb="Paramètres › Utilisateurs & rôles" title="Comptes, rôles & droits" sub="Compte personnel par agent. Il y a plusieurs magasiniers (toujours quelqu'un sur place) : le suppléant du responsable est un magasinier, pendant une délégation datée. Pendant la délégation, l'auto-validation (ses propres demandes et comptages) et les corrections sont bloquées, sauf accès temporaire donné ci-dessous. Chaque validation porte la mention « pour le compte de »."
         actions={adm && <Btn k="pri" on={openDelegForm}>+ Nouvelle délégation</Btn>} />
       <Card title="Comptes">
-        <Table heads={['Nom', 'Rôle', 'Périmètre', 'Suppléant de', 'Statut', '']} rows={USERS.map(u => [<strong>{u.name}</strong>, u.role, u.sites, u.replaces || '—', <Pill>{u.active ? 'Actif' : 'Inactif'}</Pill>,
+        <Table heads={['Nom', 'Rôle', 'Périmètre', 'Statut', '']} rows={USERS.map(u => [<strong>{u.name}</strong>, u.role, u.sites, <Pill>{u.active ? 'Actif' : 'Inactif'}</Pill>,
           adm ? <Mini on={() => { u.active = !u.active; refresh(); }}>{u.active ? 'Désactiver' : 'Activer'}</Mini> : ''])} />
       </Card>
-      <Card title="Délégations (absences, congés)">
-        <Table heads={['N°', 'Fonction', 'Titulaire', 'Suppléant', 'Du', 'Au', 'Motif', 'Statut']} rows={DELEGATIONS.map(d => [<Mono>{d.id}</Mono>, d.fonction, d.titulaire, d.suppleant, d.from, d.to, d.motif,
-          <Pill>{delegFor(d.fonction) === d ? 'Active' : parseFr(d.from) > parseFr(TODAY) ? 'Prévue' : 'Terminée'}</Pill>])} />
+      <Card title="Délégations du responsable du magasin">
+        <Table heads={['N°', 'Titulaire', 'Suppléant (magasinier)', 'Du', 'Au', 'Motif', 'Statut']} rows={DELEGATIONS.map(d => [<Mono>{d.id}</Mono>, d.titulaire, d.suppleant, d.from, d.to, d.motif, <Pill>{dst(d)}</Pill>])} />
       </Card>
-      <Card title="Droits des suppléants">
-        <Table heads={['Le suppléant peut (délégation active)', 'Le suppléant ne peut pas']} rows={[
-          ['Réceptions, envois, sorties, comptages, réceptions et validations à la place du titulaire', 'Créer ou modifier des articles, des seuils ou des partenaires'],
-          ["Responsable suppléant : valider les urgences, approuver les demandes d'achat, valider les échantillons, créer un bon de commande", 'Corriger une opération validée, ajuster un inventaire par PV, gérer les comptes et les délégations']]} />
+      <Card title="Gestion des rôles & droits">
+        <div className="border border-slate-200 rounded-lg overflow-x-auto bg-white">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-slate-50 border-b border-slate-200 text-[10px] uppercase text-slate-500"><tr><th className="p-2.5">Droit</th>{ROLE_COLS.map(([k, l]) => <th key={k} className="p-2.5 text-center">{l}</th>)}</tr></thead>
+            <tbody className="divide-y divide-slate-100">
+              {Object.entries(RIGHTS).map(([k, r]) => (
+                <tr key={k}><td className="p-2.5">{r.label}</td>{ROLE_COLS.map(([rk]) => <td key={rk} className="p-2.5 text-center">{adm
+                  ? <input type="checkbox" aria-label={`${r.label} — ${rk}`} checked={r.roles.includes(rk)} onChange={() => toggleRight(k, rk)} />
+                  : r.roles.includes(rk) ? '✓' : <span className="text-slate-300">—</span>}</td>)}</tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <p className="text-[11px] text-slate-500">Les deux dernières lignes donnent un accès temporaire au magasinier suppléant pendant une délégation. Matrice indicative pour la proposition : à reprendre dans les rôles ERPNext (Role Permission Manager).</p>
       </Card>
     </>
   );
 }
 function DelegForm() {
-  const [v, bind] = useForm({ f: 'Magasinier', m: 'Congés', from: TODAY, to: addDays(TODAY, 7) });
+  const mags = USERS.filter(u => u.role === 'Magasinier' && u.active).map(u => u.name);
+  const [v, bind] = useForm({ s: mags[0] || '', m: 'Congés', from: addDays(TODAY, 7), to: addDays(TODAY, 14) });
   const save = () => {
-    const { f, from, to } = v;
+    const { from, to } = v;
     if (!DATE_RE.test(from) || !DATE_RE.test(to) || parseFr(to) < parseFr(from)) return toast('Dates invalides (JJ/MM/AAAA, fin après début).');
-    if (DELEGATIONS.some(d => d.fonction === f && parseFr(d.from) <= parseFr(to) && parseFr(from) <= parseFr(d.to))) return toast('Une délégation existe déjà sur cette période pour cette fonction.');
-    const [tit, sup] = f === 'Magasinier' ? ['Rakoto J.', 'Rasoa M.'] : ['Rabe H.', 'Andriamanana T.'];
-    DELEGATIONS.push({ id: `DEL-2026-0${DELEGATIONS.length + 1}`, fonction: f, titulaire: tit, suppleant: sup, from, to, motif: v.m });
-    done(`Délégation enregistrée : ${sup} remplace ${tit} du ${from} au ${to}.`);
+    if (DELEGATIONS.some(d => parseFr(d.from) <= parseFr(to) && parseFr(from) <= parseFr(d.to))) return toast('Une délégation existe déjà sur cette période.');
+    if (!v.s) return toast('Aucun magasinier actif disponible comme suppléant.');
+    DELEGATIONS.push({ id: `DEL-2026-0${DELEGATIONS.length + 1}`, fonction: 'Responsable du magasin', titulaire: 'Rabe H.', suppleant: v.s, from, to, motif: v.m });
+    done(`Délégation enregistrée : ${v.s} remplace Rabe H. du ${from} au ${to}.`);
   };
   return (
     <>
       <div className="grid sm:grid-cols-2 gap-3">
-        <Field label="Fonction"><Select {...bind('f')} opts={[['Magasinier', 'Magasinier (titulaire Rakoto J. → suppléante Rasoa M.)'], ['Responsable du magasin', 'Responsable (titulaire Rabe H. → suppléant Andriamanana T.)']]} /></Field>
+        <Field label="Suppléant (magasinier)"><Select {...bind('s')} opts={mags} /></Field>
         <Field label="Motif"><Select {...bind('m')} opts={['Congés', 'Maladie', 'Mission', 'Formation', 'Autre']} /></Field>
         <Field label="Du"><Input {...bind('from')} /></Field>
         <Field label="Au"><Input {...bind('to')} /></Field>
@@ -122,4 +134,4 @@ function DelegForm() {
     </>
   );
 }
-const openDelegForm = () => openModal('Nouvelle délégation', 'Le suppléant valide pour le compte du titulaire pendant la période indiquée.', () => <DelegForm />);
+const openDelegForm = () => openModal('Nouvelle délégation', 'Un magasinier remplace le responsable du magasin pendant la période indiquée.', () => <DelegForm />);

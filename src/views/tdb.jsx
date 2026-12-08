@@ -2,10 +2,10 @@
 import { state, openModal, tabOf, refresh } from '../store';
 import {
   TODAY, ARTICLES, STORES_META, ESCALES, BCS, ENVOIS, REGISTRE, URGENTS, DAS, OFFERS, INVENTAIRES, MOVEMENTS, ROULANT, LINGE_VOLS,
-  DEM_ESC, REQ_PREST, PERTES, LAST_COUNT, VALO_DATE, ISO_3M
+  DEM_ESC, REQ_PREST, PERTES, LAST_COUNT, VALO_DATE, ISO_3M, SORTIES, RECOVERIES
 } from '../data/db';
 import {
-  A, P, STORE, fmt, sum, avail, cover, transitTo, isMag, mga, parseFr, frDate, bcOut, lineStatus, computeAlerts, storeValue, storeSeuil, storeLow, fmtShort, parseDT,
+  A, P, STORE, fmt, sum, avail, cover, transitTo, isMag, mga, parseFr, frDate, bcOut, lineStatus, computeAlerts, storeValue, storeSeuil, storeLow, fmtShort, parseDT, escMin, escTarget, can,
   MONTHS12, MONTHS6, VALUE_HIST, PERTES_EXTRA, lossNovTotal, LOSS_HIST, CONSO_VALUE_HIST, FLUX_DESTS, FLUX_CODES, FLUX
 } from '../lib/helpers';
 import { navigate } from '../lib/nav';
@@ -14,7 +14,10 @@ import { PageHead, Card, Table, Btn, Mini, Pill, Mono, ArtLabel, Kpi, VTabs, Fie
 import { LineChart, BarChart, VBarChart, GroupBarChart, LegendItem, CHART_COLORS } from '../components/charts';
 import { alertActs, openStockDetail } from './stock';
 import { openDa, openOffer } from './achats';
-import { openUrgent } from './envois';
+import { openUrgent } from './urgences';
+import { sortieTodo, openSortie } from './sorties';
+import { recupTodo, openRecovery } from './recup';
+import { realStore, UnitPill, openUnit } from './roulant';
 import { openDecisionForm, openInventory, openIsolateForm } from './controle';
 import { openArticleHistory } from './articles';
 import { openSealModal } from '../components/Layout';
@@ -33,7 +36,7 @@ export function Tdb() {
 const StoreSel = ({ value, onChange, all }) => <Select value={value} onChange={onChange} opts={[['ALL', all], ...STORES_META.map(m => [m.key, m.label])]} />;
 
 // ---- 1. Opérationnel ----
-const ALERT_CATS = [['Rupture / stock de sécurité', /sécurité/], ['Point de commande', /commande/], ['Péremption < 3 mois', /Péremption/], ['Livraison fournisseur en retard', /Relance/], ['État du lundi non reçu', /attendue/], ['Escales en alerte', /Stock bas (NOS|DIE|TMM)/], ['Stock prestataire bas', /prestataire/]];
+const ALERT_CATS = [['Rupture / stock de sécurité', /sécurité/], ['Point de commande', /commande/], ['Péremption < 3 mois', /Péremption < 3/], ['Livraison fournisseur en retard', /Relance/], ['État du lundi non reçu', /attendue/], ['Escales en alerte', /Stock bas [A-Z]{3}$|escale/], ['Stock prestataire bas', /prestataire/], ['Comptages planifiés', /Comptage/]];
 function openAlerts(cat = -1) {
   const all = computeAlerts(alertActs()), list = cat < 0 ? all : all.filter(a => ALERT_CATS[cat][1].test(a.tag));
   openModal(cat < 0 ? `Alertes (${all.length})` : `Alertes — ${ALERT_CATS[cat][0]} (${list.length})`, 'Rupture et stock de sécurité, point de commande, péremption, livraison en retard, état du lundi, escales et prestataire.', () => {
@@ -46,7 +49,7 @@ function openAlerts(cat = -1) {
     );
   });
 }
-const kindColor = { 'Réception': 'bg-emerald-100 text-emerald-800', 'Réception prévue': 'bg-emerald-50 text-emerald-700', 'Envoi': 'bg-blue-100 text-blue-800', 'Dotation vol': 'bg-slate-200 text-slate-800', 'Sortie urgente escale': 'bg-red-100 text-red-800', 'Urgence TNR': 'bg-red-100 text-red-800', 'Régularisation': 'bg-amber-100 text-amber-800' };
+const kindColor = { 'Réception': 'bg-emerald-100 text-emerald-800', 'Réception prévue': 'bg-emerald-50 text-emerald-700', 'Envoi': 'bg-blue-100 text-blue-800', 'Dotation vol': 'bg-slate-200 text-slate-800', 'Sortie urgente escale': 'bg-red-100 text-red-800', 'Urgence TNR': 'bg-red-100 text-red-800', 'Complément urgent': 'bg-red-100 text-red-800', 'Régularisation': 'bg-amber-100 text-amber-800' };
 function TdbOpe() {
   // --- 1. indicateurs ---
   const m1v = sum(ARTICLES, a => avail(a, 'M1')), recToday = BCS.filter(b => b.status === 'Commandé' && b.due === TODAY), recLate = BCS.filter(b => ['Commandé', 'Attente remplacement'].includes(b.status) && b.due && parseFr(b.due) < parseFr(TODAY));
@@ -59,17 +62,24 @@ function TdbOpe() {
   const todo = [];
   DAS.filter(d => d.status === 'À approuver').forEach(d => todo.push(["Demande d'achat", d.id, () => openDa(d.id)]));
   OFFERS.filter(o => !o.archived && o.lines.some(l => lineStatus(l) === 'En attente')).forEach(o => todo.push(['Échantillons', `${o.id} • ${P(o.supplier).name}`, () => openOffer(o.id)]));
-  URGENTS.filter(u => u.type === 'TNR' && u.status === 'En attente').forEach(u => todo.push(['Urgence TNR', `${u.id} • ${u.flight.split(' (')[0]}`, () => openUrgent(u.id)]));
+  if (can('urg_valid')) URGENTS.filter(u => u.status === 'En attente').forEach(u => todo.push(['Complément urgent', `${u.id} • ${u.escale} • ${u.flight.split(' (')[0]}`, () => openUrgent(u.id)]));
+  SORTIES.filter(sortieTodo).forEach(x => todo.push(['Sortie', `${x.id} • ${x.store} • ${x.kind}`, () => openSortie(x.id)]));
+  RECOVERIES.filter(recupTodo).forEach(r => todo.push(['Récupération', `${r.id} • ${r.site} • ${r.status}`, () => openRecovery(r.id)]));
   REGISTRE.filter(r => r.status === 'Isolé').forEach(r => todo.push(['Destruction', `${r.id} • ${A(r.code).name}`, () => openDecisionForm(r.id)]));
   INVENTAIRES.filter(v => v.status === 'Validé' && v.lines.some(l => l.counted !== l.theo && !l.res)).forEach(v => todo.push(['Écart inventaire (PV)', `${v.id} • ${STORE(v.store).short}`, () => openInventory(v.id)]));
   const alerts = computeAlerts();
   // --- 4. flux du jour (filtres magasin / article) ---
   const fs = state.fluxStore || 'ALL', fa = state.fluxArt || 'ALL', ev = [];
   MOVEMENTS.filter(m => m.date.startsWith(TODAY) && m.qty).forEach(m => ev.push({ t: m.date.slice(11, 16), dir: m.qty > 0 ? 'in' : 'out', stores: [m.store], codes: [m.code], kind: /Réception|remplacement/.test(m.type) ? 'Réception' : /Dotation vol/.test(m.type) ? 'Dotation vol' : /Correction|Régularisation|Ajustement/.test(m.type) ? 'Régularisation' : /Sortie urgente/.test(m.type) ? 'Sortie urgente escale' : 'Envoi', txt: `${m.type} — ${A(m.code).name} (${m.qty > 0 ? '+' : ''}${m.qty}, ${STORE(m.store).short})` }));
-  URGENTS.filter(u => u.date === TODAY && !(u.type === 'LOCAL' && MOVEMENTS.some(m => m.doc === u.id))).forEach(u => ev.push({ t: u.time, dir: 'out', stores: [u.type === 'LOCAL' ? u.escale : 'PREST_ESD'], codes: u.lines.map(l => l.code), kind: u.type === 'LOCAL' ? 'Sortie urgente escale' : 'Urgence TNR', txt: `${u.id} — ${u.escale}, ${u.flight} : ${u.lines.map(l => `${l.qty} × ${A(l.code).name}`).join(', ')} (${u.status})` }));
+  URGENTS.filter(u => u.date === TODAY && u.status === 'En attente').forEach(u => ev.push({ t: u.time, dir: 'out', stores: ['PREST_ESD'], codes: u.lines.map(l => l.code), kind: 'Complément urgent', txt: `${u.id} — ${u.escale}, ${u.flight} : ${u.lines.map(l => `${l.qty} × ${A(l.code).name}`).join(', ')} (${u.status})` }));
   recToday.forEach(b => ev.push({ t: 'prévu', dir: 'in', stores: ['M1'], codes: b.lines.map(l => l.code), kind: 'Réception prévue', txt: `${b.id} — ${P(b.supplier).name} : ${b.lines.map(l => `${bcOut(l)} × ${A(l.code).name}`).join(', ')}` }));
   const evF = ev.filter(e => (fs === 'ALL' || e.stores.includes(fs)) && (fa === 'ALL' || e.codes.includes(fa))).sort((a, b) => (a.t === 'prévu') - (b.t === 'prévu') || a.t.localeCompare(b.t));
   const hours = ['05', '06', '07', '08', '09', '10', '11', '12', '13', '14', '15', '16', '17', '18', '19', '20'];
+  // --- 5. disponible face aux seuils ---
+  const avS = state.tdbAvStore || 'M1', avStores = ['M1', 'PREST_ESD', 'PREST_ROUL', ...ESCALES];
+  const thr = a => avS === 'M1' ? [{ v: a.minStock, color: '#B91C1C', title: `Stock de sécurité ${a.minStock}` }, { v: a.cmdPoint, color: '#475569', dash: true, title: `Point de commande ${a.cmdPoint}` }]
+    : ESCALES.includes(avS) ? [{ v: escMin(a, avS), color: '#B91C1C', title: `Seuil ${escMin(a, avS)}` }, { v: escTarget(a, avS), color: '#475569', dash: true, title: `Stock cible ${escTarget(a, avS)}` }] : [{ v: a.prestMin || 0, color: '#B91C1C', title: `Seuil prestataire ${a.prestMin || 0}` }];
+  const lo = a => thr(a)[0].v, hi = a => (thr(a)[1] || thr(a)[0]).v;
   // --- 6. situation du stock ---
   const st = tabOf('tdbStock', 'mag');
   let stock;
@@ -132,11 +142,13 @@ function TdbOpe() {
           )) : <div className="p-2 text-slate-400">Aucune opération pour ce filtre.</div>}
         </div>
       </Card>
-      <Card title="Disponible du magasin central face aux seuils">
-        <VBarChart label="Disponible du magasin central par article" h={280} items={ARTICLES.filter(a => a.active && !a.reuse).map(a => { const v = avail(a, 'M1'); return { name: a.name, value: v, sub: `couverture ${cover(a)}`, color: v <= a.minStock ? '#DC2626' : v <= a.cmdPoint ? '#D97706' : '#059669', on: () => openArticleHistory(a.code), marks: [{ v: a.minStock, color: '#B91C1C', title: `Stock de sécurité ${a.minStock}` }, { v: a.cmdPoint, color: '#475569', dash: true, title: `Point de commande ${a.cmdPoint}` }] }; })} />
+      <Card title="Disponible face aux seuils">
+        <div className="max-w-xs"><Field label="Magasin"><Select value={avS} onChange={v => { state.tdbAvStore = v; refresh(); }} opts={avStores.map(k => [k, STORE(k).label])} /></Field></div>
+        <VBarChart label={`Disponible — ${STORE(avS).label}`} h={280} items={ARTICLES.filter(a => a.active && (avS === 'PREST_ROUL' ? a.reuse : avS === 'M1' || ESCALES.includes(avS) || !a.reuse)).map(a => { const v = avail(a, avS); return { name: a.name, value: v, sub: avS === 'M1' ? `couverture ${cover(a)}` : '', color: v <= lo(a) ? '#DC2626' : v <= hi(a) ? '#D97706' : '#059669', on: () => avS === 'M1' ? openArticleHistory(a.code) : openStockDetail(a.code, avS), marks: thr(a).filter(m => m.v) }; })} />
         <div className="flex flex-wrap gap-3 text-[11px] text-slate-600">
-          <LegendItem color="#B91C1C" text="Stock de sécurité" /><LegendItem color="#475569" text="Point de commande (pointillé)" /><LegendItem color="#059669" text="Au-dessus du point de commande" bar /><LegendItem color="#D97706" text="Sous le point de commande" bar /><LegendItem color="#DC2626" text="Sous le stock de sécurité" bar />
-          <span className="text-slate-500">• Cliquez une barre pour le détail et l'historique.</span>
+          {avS === 'M1' ? <><LegendItem color="#B91C1C" text="Stock de sécurité" /><LegendItem color="#475569" text="Point de commande (pointillé)" /></> : ESCALES.includes(avS) ? <><LegendItem color="#B91C1C" text="Seuil" /><LegendItem color="#475569" text="Stock cible (pointillé)" /></> : <LegendItem color="#B91C1C" text="Seuil prestataire" />}
+          <LegendItem color="#059669" text="Au-dessus" bar /><LegendItem color="#D97706" text="Entre les deux repères" bar /><LegendItem color="#DC2626" text="Sous le seuil" bar />
+          <span className="text-slate-500">• Cliquez une barre pour le détail.</span>
         </div>
       </Card>
       <Card title="Situation du stock en temps réel">
@@ -162,7 +174,7 @@ const MiniStat = ({ k, v, x, color = 'text-slate-900' }) => (
 function TdbTac() {
   const f = state.tdbStore || 'ALL', inS = k => f === 'ALL' || f === k;
   // matériel roulant & linge
-  const eq = ROULANT.filter(r => inS(r.store)), cnt = x => eq.filter(r => r.status === x).length;
+  const eq = ROULANT.filter(u => inS(u.store)), cnt = x => eq.filter(u => (x === 'À bord' ? !!u.flight : u.state === x && !u.flight)).length;
   // péremption des consommables (les lots sont suivis au magasin central dans le prototype)
   const lots = inS('M1') ? ARTICLES.filter(a => !a.reuse).flatMap(a => a.lots.filter(l => l.expiry && l.qty > 0 && l.expiry <= ISO_3M).map(l => ({ a, l }))).sort((x, y) => x.l.expiry.localeCompare(y.l.expiry)) : [];
   // situation après inventaire
@@ -180,9 +192,9 @@ function TdbTac() {
       <div className="frappe-card p-3 max-w-md text-xs"><Field label="Magasin"><StoreSel value={f} onChange={v => { state.tdbStore = v; refresh(); }} all="Tous les magasins" /></Field></div>
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
         <Card title="Matériel roulant & linge">
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">{[['En service', 'text-emerald-700'], ['En lavage', 'text-blue-700'], ['En réparation', 'text-amber-700'], ['Manquant', 'text-red-700'], ['Inutilisable', 'text-red-700']].map(([x, c]) => <MiniStat key={x} k={x} v={cnt(x)} color={c} />)}</div>
-          <Table heads={['Équipement le plus utilisé', 'Magasin', '>Utilisations', '>Réparations', 'Statut']} empty="Aucun équipement dans ce magasin."
-            rows={[...eq].sort((x, y) => y.uses - x.uses).slice(0, 3).map(r => [<><Mono>{r.id}</Mono> {A(r.code).name}</>, STORE(r.store).short, fmt(r.uses), fmt(r.repairs), <Pill>{r.status}</Pill>])} />
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">{[['Utilisable', 'text-emerald-700'], ['À bord', 'text-blue-700'], ['En maintenance', 'text-amber-700'], ['En réparation', 'text-amber-700'], ['Manquant', 'text-red-700']].map(([x, c]) => <MiniStat key={x} k={x} v={cnt(x)} color={c} />)}</div>
+          <Table heads={['Chariot le plus utilisé', 'Emplacement', '>Utilisations', '>Réparations', 'État']} empty="Aucun chariot dans ce magasin."
+            rows={[...eq].sort((x, y) => y.uses - x.uses).slice(0, 3).map(u => ({ on: () => openUnit(u.ref), c: [<><Mono>{u.ref}</Mono> {A(u.code).name}</>, realStore(u.store) ? STORE(u.store).short : u.store, fmt(u.uses), fmt(u.repairs), <UnitPill u={u} />] }))} />
           <div className="text-slate-600">Linge du mois : {fmt(sum(LINGE_VOLS, x => x.out))} embarqués, {fmt(sum(LINGE_VOLS, x => x.back))} revenus, <strong className="text-red-600">{fmt(sum(LINGE_VOLS, x => x.out - x.back))} à expliquer</strong>.</div>
         </Card>
         <Card title="Service au réseau (escales & prestataire)">

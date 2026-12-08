@@ -1,18 +1,22 @@
-// Envois (prestataire & escales), demandes, réceptions à l'aveugle, compléments urgents.
+// Envois (prestataire & escales), demandes, réceptions à l'aveugle, programme des vols du site.
 import { useState } from 'react';
 import { state, openModal, closeModal, toast, done, tabOf, refresh } from '../store';
 import {
-  TODAY, TOMORROW, WEEK, DAY_NAMES, ENVOIS, REQ_PREST, DEM_ESC, FLIGHTS, ARTICLES, SUGGESTED, NOTIFS, URGENTS, URG_ALLOW, LAST_COUNT
+  TODAY, TOMORROW, WEEK, DAY_NAMES, ENVOIS, REQ_PREST, DEM_ESC, FLIGHTS, ARTICLES, SUGGESTED, NOTIFS, URGENTS, LAST_COUNT,
+  rotRoute, rotLegs, orig, dest
 } from '../data/db';
 import {
-  A, STORE, fmt, sum, avail, me, isMag, isResp, isTNR, parseFr, now, newId, addStock, logMove, firstLot, frDate,
-  transitLeft, transitTo, escMin, escTarget, myStores, myFlight, flightLabel
+  A, STORE, fmt, sum, avail, me, meName, isMag, isResp, isTNR, isCreator, parseFr, now, newId, addStock, takeStock, logMove, firstLot, frDate,
+  transitLeft, transitTo, escMin, escTarget, myStores, m1Frozen, frozenMsg, lotExpiry, deleteDraft, mySite, isPast
 } from '../lib/helpers';
 import { downloadCsv, downloadSheet, readSheet, parseImport } from '../lib/files';
 import {
-  PageHead, Table, Btn, Mini, Pill, Mono, ArtLabel, LinesTxt, KV, VTabs, Tabs, Field, Input, Select, FileInput, Grid, Foot, Actions, H3, Box, Danger,
-  Stepper, LineEditor, useLines, useForm, ART_QTY, ImportBar, INP, NUM_SM
+  PageHead, Table, Btn, Mini, Pill, Mono, ArtLabel, LinesTxt, KV, VTabs, Tabs, Field, Input, Select, FileInput, Foot, Actions, H3, Box, Danger,
+  Stepper, LineEditor, useLines, useForm, ART_QTY, ImportBar, INP
 } from '../components/ui';
+import { isSerial, UNIT, UnitsTable, UnitPicker, envPool, assignEnvRefs, pendingRefs, applyRefRec } from './roulant';
+import { openUrgentForm } from './urgences';
+import { openRecoveryForm } from './recup';
 
 const STEPS_PREST = ['Préparation (brouillon)', "Confirmation de l'envoi", 'En transit', 'Réception par le prestataire'];
 const STEPS_ESC = ['Demande', 'Bordereau', 'Mise à bord', "Réception par l'escale", 'Réception complémentaire'];
@@ -30,27 +34,35 @@ function envoiInit(ctx) {
   return { env, dest: kind === 'PREST' ? d.store : d.escale, motif: `${kind === 'PREST' ? 'Demande prestataire' : 'Demande escale'} ${d.id}`, lines: d.lines.map(l => ({ code: l.code, qty: l.qty, lot: firstLot(l.code) })) };
 }
 function EnvoiForm({ ctx, init }) {
-  const { kind } = ctx, { env, dest, motif } = init;
-  const flights = FLIGHTS.filter(f => (f.date === TOMORROW || (f.date === TODAY && f.dep > '14:30')) && f.route === `TNR → ${dest}`).map(f => `${f.num} du ${f.date}`);
+  const { kind } = ctx, { env, dest: to, motif } = init;
+  const flights = FLIGHTS.filter(f => (f.date === TOMORROW || (f.date === TODAY && f.dep > '14:30')) && f.load && rotRoute(f).includes(to)).map(f => `${f.num} du ${f.date} (${rotRoute(f)})`);
   const confirmStep = kind === 'PREST' && env && env.status === 'Brouillon';
-  const cols = [{ k: 'code', type: 'art', span: 5, label: 'Article', lot: true }, { k: 'qty', span: 2, label: confirmStep || kind === 'ESCALE' ? 'Qté envoyée' : 'Qté prévue' }, { k: 'lot', type: 'lot', span: 4, label: 'Lot (entrée / péremption)' }];
+  const withRefs = confirmStep || kind === 'ESCALE';
+  const cols = [{ k: 'code', type: 'art', span: 5, label: 'Article', lot: true }, { k: 'qty', span: 2, label: withRefs ? 'Qté envoyée' : 'Qté prévue' }, { k: 'lot', type: 'lot', span: 4, label: 'Lot (entrée / péremption)' }];
   const [lines, setLines, read] = useLines(cols, init.lines);
   const fOpts = flights.length ? flights : ['À préciser par le fret'];
   const [flight, setFlight] = useState(fOpts[0]);
+  const [refs, setRefs] = useState([]);
   const save = confirm => {
     const ls = read().filter(l => l.qty > 0);
     if (!ls.length) return toast('Ajoutez au moins un article.');
+    if (confirm && m1Frozen()) return toast(frozenMsg());
     if (confirm) for (const l of ls) { const a = A(l.code); if (l.qty > avail(a, 'M1')) return toast(`${a.name} : quantité supérieure au disponible M1 (${avail(a, 'M1')}). Vérifiez la situation.`); }
     let e = ctx.envId ? ENVOIS.find(x => x.id === ctx.envId) : null;
-    if (!e) { e = { id: newId('ENV'), kind, dest, src: ctx.srcId || '', parent: ctx.parentId || '', date: now(), motif, lines: [] }; ENVOIS.unshift(e); }
-    e.lines = ls.map(l => ({ code: l.code, qty: l.qty, lot: l.lot }));
+    const isNew = !e;
+    if (isNew) e = { id: newId('ENV'), kind, dest: to, src: ctx.srcId || '', parent: ctx.parentId || '', date: now(), motif, createdBy: meName(), lines: [] };
+    const nl = ls.map(l => ({ code: l.code, qty: l.qty, lot: l.lot }));
+    // références vérifiées avant toute écriture : une erreur ne laisse pas d'envoi à moitié créé
+    if (confirm) { const err = assignEnvRefs(e, nl, refs.map(x => x.ref)); if (err) return toast(err); }
+    if (isNew) ENVOIS.unshift(e);
+    e.lines = nl;
     e.status = confirm ? 'En transit' : 'Brouillon';
     if (kind === 'ESCALE') e.flight = flight;
     if (ctx.srcId) { const d = (kind === 'PREST' ? REQ_PREST : DEM_ESC).find(x => x.id === ctx.srcId); d.status = 'Traitée'; d.env = e.id; }
     if (confirm) {
       e.date = now(); e.sentBy = me();
       ls.forEach(l => {
-        const a = A(l.code); addStock(a, 'M1', -l.qty);
+        const a = A(l.code); takeStock(a, 'M1', l.qty);
         const lt = a.lots.find(x => x.lot === l.lot); if (lt) lt.qty = Math.max(0, lt.qty - l.qty);
         logMove(e.id, `${e.kind === 'PREST' ? 'Livraison prestataire' : 'Dotation escale'} → ${STORE(e.dest).short} (en transit)`, l.code, 'M1', -l.qty);
         if (!SUGGESTED.some(s => s.code === l.code)) SUGGESTED.push({ code: l.code, store: 'M1', ref: e.id, date: TODAY });
@@ -63,13 +75,23 @@ function EnvoiForm({ ctx, init }) {
     if (confirm && e.kind === 'ESCALE') openBordereau(e.id);
     toast(confirm ? `${e.id} : articles en transit vers ${STORE(e.dest).short}. Suggestion : lancer un comptage « contrôle après sortie ».` : `${e.id} enregistré en brouillon.`);
   };
+  const hasSerial = lines.some(l => l.code && A(l.code) && isSerial(A(l.code)));
   return (
     <>
       <Stepper steps={kind === 'PREST' ? STEPS_PREST : STEPS_ESC} cur={kind === 'PREST' ? (confirmStep ? 2 : 1) : 2} />
       <Box>Formulaire prérempli depuis la demande, modifiable. {kind === 'PREST' ? (confirmStep ? 'Saisissez les quantités réellement remises et le lot : le stock M1 diminue et les articles passent en transit.' : 'Enregistrez le brouillon, puis confirmez les quantités réellement envoyées.') : "Après validation, le bordereau est généré pour le fret et l'escale est notifiée."}</Box>
       {kind === 'ESCALE' && <div className="grid sm:grid-cols-2 gap-3"><Field label="Vol de mise à bord (fret)"><Select value={flight} onChange={setFlight} opts={fOpts} /></Field></div>}
+      {withRefs && hasSerial && (
+        <div className="p-3 rounded-lg border border-slate-200 bg-slate-50 space-y-1.5">
+          <div className="font-semibold">Matériel roulant envoyé (références)</div>
+          <UnitPicker pool={envPool()} value={refs} onChange={setRefs} hint="si vide, les chariots utilisables du M1 sont attribués automatiquement" />
+        </div>
+      )}
       <LineEditor cols={cols} rows={lines} setRows={setLines} />
-      <Foot>{kind === 'PREST' && !env ? <Btn k="pri" on={() => save(false)}>Enregistrer en brouillon</Btn> : <Btn k="pri" on={() => save(true)}>{kind === 'PREST' ? 'Confirmer les quantités envoyées' : 'Valider & générer le bordereau'}</Btn>}</Foot>
+      <Foot>
+        {kind === 'PREST' && (!env || env.status === 'Brouillon') && <Btn k={env ? 'sec' : 'pri'} on={() => save(false)}>Enregistrer en brouillon</Btn>}
+        {(kind === 'ESCALE' || env) && <Btn k="pri" on={() => save(true)}>{kind === 'PREST' ? 'Confirmer les quantités envoyées' : 'Valider & générer le bordereau'}</Btn>}
+      </Foot>
     </>
   );
 }
@@ -103,16 +125,20 @@ export function openEnvoi(id) {
     const showSent = isMag() || recv; // le destinataire ne voit pas les quantités tant qu'il n'a pas saisi sa réception
     const steps = e.kind === 'PREST' ? STEPS_PREST : STEPS_ESC;
     const cur = e.status === 'Brouillon' ? 1 : e.status === 'En transit' ? 3 : e.status === 'Partiellement reçu' ? 5 : steps.length + 1;
+    const units = e.lines.flatMap(l => (l.refs || []).map(UNIT)).filter(Boolean);
     return (
       <>
         <Stepper steps={steps} cur={cur} />
-        <KV pairs={[['Statut', <Pill>{e.status}</Pill>], ['Date', e.date], ['Demande source', e.src || '—'], ['Remplacement de', e.parent || '—'], ['Remis par', e.status === 'Brouillon' ? '—' : e.sentBy || 'Rakoto J. (Magasinier)'], ['Reçu par', e.receivedBy || '—'], ['Vol (fret)', e.flight || '—'], ['Pièce justificative', e.justif || '—']]} />
+        <KV pairs={[['Statut', <Pill>{e.status}</Pill>], ['Date', e.date], ['Demande source', e.src || '—'], ['Remplacement de', e.parent || '—'], ['Remis par', e.status === 'Brouillon' ? '—' : e.sentBy || 'Rakoto J. (Magasinier)'], ['Reçu par', e.receivedBy || '—'], ['Vol (fret)', e.flight || '—'], ['Pièce justificative', e.justif || (e.pv ? `PV ${e.pv.num} (${e.pv.file})` : '—')]]} />
         <H3>{recv ? 'Comparaison envoyé / reçu' : 'Articles'}</H3>
         <Table heads={['Article', 'Lot', ...(showSent ? ['>Envoyé'] : []), ...(recv ? ['>Reçu', '>Refusé', '>En transit à vérifier'] : [])]}
           rows={e.lines.map(l => [<ArtLabel code={l.code} />, l.lot || '—', ...(showSent ? [fmt(l.qty)] : []), ...(recv ? [fmt(l.received), fmt(l.refused), <span className={`font-bold ${transitLeft(l) ? 'text-amber-700' : 'text-emerald-700'}`}>{fmt(transitLeft(l))}</span>] : [])])} />
+        {units.length > 0 && <><H3>Chariots (références)</H3><UnitsTable list={units} /></>}
         {e.receptions && e.receptions.length > 0 && <><H3>Saisies de réception</H3><Table heads={['Le', 'Par', 'Type', 'Détail']} rows={e.receptions.map(r => [r.date, r.by, r.complement ? 'Réception complémentaire' : 'Réception', r.detail])} /></>}
         {children.length > 0 && <><H3>Livraisons de remplacement rattachées</H3><Table heads={['Envoi', 'Date', 'Statut']} rows={children.map(c => ({ on: () => openEnvoi(c.id), c: [<Mono>{c.id}</Mono>, c.date, <Pill>{c.status}</Pill>] }))} /></>}
         <Actions>
+          {isResp() && e.kind === 'ESCALE' && ['En transit', 'Partiellement reçu'].includes(e.status) && <Btn k="pri" on={() => openRespReception(id)}>Importer la réception de l'escale</Btn>}
+          {e.status === 'Brouillon' && isCreator(e) && <Btn k="red" on={() => deleteDraft('envoi', id)}>Supprimer le brouillon</Btn>}
           <Btn on={() => exportEnvoi(id)}>Exporter le transfert (CSV)</Btn>
           {e.kind === 'PREST' && recv && <Btn on={() => openBonRemise(id)}>Bon de remise (PDF)</Btn>}
           {e.kind === 'ESCALE' && e.status !== 'Brouillon' && isMag() && <Btn on={() => openBordereau(id)}>Imprimer le bordereau</Btn>}
@@ -222,21 +248,26 @@ function ReqPrestForm({ prefill }) {
 }
 export const openReqPrestForm = prefill => openModal('Nouvelle demande au magasin central', 'Envoyée au magasinier et au responsable du magasin central.', () => <ReqPrestForm prefill={prefill} />);
 
-// ----- Programme des vols de l'escale (chaque escale ne voit que ses vols) -----
+// ----- Programme des vols du site (escale ou intervenant de récupération) -----
 export function VolsEscale() {
-  const e = state.escale, d = state.escVolDate || TODAY;
-  const list = FLIGHTS.filter(f => f.date === d && myFlight(f));
-  const open = f => parseFr(f.date) > parseFr(TODAY) || (f.date === TODAY && f.dep > '14:30');
+  const e = mySite(), d = state.escVolDate || TODAY, recup = state.role === 'pab_recup';
+  const list = FLIGHTS.filter(f => f.date === d && f.route.includes(e)).sort((x, y) => x.dep.localeCompare(y.dep));
+  const recBtn = f => <Btn k="pri" on={() => openRecoveryForm({ site: e, fid: f.id })}>Récupération</Btn>;
+  const muted = t => <span className="text-[11px] text-slate-400">{t}</span>;
   return (
     <>
-      <PageHead crumb="Prestations à bord › Vol" title={`Programme des vols — escale ${e}`} sub={isTNR() ? "Vols au départ de TNR (programme reçu de l'API). Cliquez « Complément urgent » sur un vol pour faire une demande, validée par le responsable du magasin central." : "Vols qui desservent l'escale (programme reçu de l'API). Cliquez « Complément urgent » sur un vol pour enregistrer une sortie urgente sur le stock de l'escale."} />
+      <PageHead crumb="Prestations à bord › Vol" title={recup ? `Programme des vols — site ${e}` : `Programme des vols — escale ${e}`}
+        sub={recup ? "Vols arrivant sur le site : « Récupération » ouvre la saisie des articles récupérés. Les avions reviennent toujours à TNR : en escale, la récupération est une exception, faite directement par l'intervenant." : "Vols qui desservent l'escale (programme de l'API, rotations reconstituées). Le chef d'escale du vol au départ de son escale peut demander un complément urgent : le magasin central le valide et choisit les sources."} />
       <div className="frappe-card p-3"><Tabs items={WEEK.map((w, i) => [w, `${DAY_NAMES[i]} ${w.slice(0, 5)}`])} active={d} onPick={k => { state.escVolDate = k; refresh(); }} /></div>
-      <Table heads={['Vol', 'Trajet', 'Départ', 'Appareil', 'Service', '>Passagers', 'Compléments urgents', '']} empty="Aucun vol ce jour pour cette escale."
+      <Table heads={['Vol', 'Trajet', 'Départ', 'Appareil', 'Type', 'Tranche', '>Passagers', 'Rotation', 'Compléments urgents', '']} empty="Aucun vol ce jour pour ce site."
         rows={list.map(f => {
-          const urg = URGENTS.filter(u => u.escale === e && (u.flightId === f.id || (u.flight.startsWith(f.num + ' ') && u.date === f.date)));
-          return [<Mono>{f.num}</Mono>, f.route, f.dep, f.ac, f.service, f.pax,
-            urg.length ? urg.map(u => <div key={u.id}><Mono>{u.id}</Mono> <Pill>{u.status}</Pill></div>) : <span className="text-slate-400">—</span>,
-            open(f) ? <Btn k="red" on={() => openUrgentForm(f.id)}>Complément urgent</Btn> : <span className="text-[11px] text-slate-400">vol parti</span>];
+          const urg = URGENTS.filter(u => u.flightId === f.id), arrivedToday = dest(f) === e && isPast(f) && f.date === TODAY;
+          const act = recup ? (arrivedToday ? recBtn(f) : '')
+            : orig(f) === e ? (isPast(f) ? muted('vol parti') : <Btn k="red" on={() => openUrgentForm(f.id)}>Complément urgent</Btn>)
+            : arrivedToday && !isTNR() ? recBtn(f) : muted('arrivée');
+          return [<Mono>{f.num}</Mono>, f.route, f.dep, <>{f.ac} <span className="text-[10px] text-slate-400">{f.reg}</span></>, f.type, f.service, f.pax,
+            <>{rotRoute(f)}<div className="text-[10px] text-slate-500">étape {f.leg}/{rotLegs(f).length}</div></>,
+            urg.length ? urg.map(u => <div key={u.id}><Mono>{u.id}</Mono> <Pill>{u.status}</Pill></div>) : <span className="text-slate-400">—</span>, act];
         })} />
     </>
   );
@@ -279,18 +310,20 @@ export function openDemEsc(id) {
       <Table heads={['Article', '>Demandé', `>Stock ${d.escale} (disponible)`, `>En transit vers ${d.escale}`, '>Disponible M1']}
         rows={d.lines.map(l => { const a = A(l.code); return [<ArtLabel code={l.code} />, fmt(l.qty), fmt(avail(a, d.escale)), fmt(transitTo(l.code, d.escale)), <span className={avail(a, 'M1') < l.qty ? 'text-red-600 font-bold' : ''}>{fmt(avail(a, 'M1'))}</span>]; })} />
       {isMag() && d.status === 'Non traitée' && <Foot><Btn k="pri" on={() => openEnvoiForm({ kind: 'ESCALE', srcId: id })}>Créer le bordereau d'envoi</Btn></Foot>}
+      {state.role === 'escale' && d.status === 'Non traitée' && isCreator(d) && <Actions><Btn k="red" on={() => deleteDraft('des', id)}>Supprimer</Btn><Btn k="pri" on={() => openDemEscForm(false, id)}>Modifier</Btn></Actions>}
     </>
   ));
 }
-function DemEscForm({ fromAlerts }) {
-  const e = state.escale, cols = ART_QTY();
-  const pre = fromAlerts ? ARTICLES.filter(a => escMin(a, e) && avail(a, e) < escMin(a, e)).map(a => ({ code: a.code, qty: Math.max(0, escTarget(a, e) - avail(a, e) - transitTo(a.code, e)) })).filter(l => l.qty > 0) : [{}];
-  const [v, bind] = useForm({ urg: 'Normale', motif: fromAlerts ? 'Alerte stock bas' : 'Dotation mensuelle' });
+function DemEscForm({ fromAlerts, editId }) {
+  const e = state.escale, cols = ART_QTY(), ed = editId ? DEM_ESC.find(x => x.id === editId) : null;
+  const pre = ed ? ed.lines : fromAlerts ? ARTICLES.filter(a => escMin(a, e) && avail(a, e) < escMin(a, e)).map(a => ({ code: a.code, qty: Math.max(0, escTarget(a, e) - avail(a, e) - transitTo(a.code, e)) })).filter(l => l.qty > 0) : [{}];
+  const [v, bind] = useForm({ urg: ed ? ed.urgency : 'Normale', motif: ed ? ed.motif : fromAlerts ? 'Alerte stock bas' : 'Dotation mensuelle' });
   const [lines, setLines, read] = useLines(cols, pre);
   const submit = () => {
     const ls = read().filter(l => l.qty > 0);
     if (!ls.length) return toast('Ajoutez au moins un article.');
-    const d = { id: newId('DES'), escale: e, date: now(), urgency: v.urg, motif: v.motif, status: 'Non traitée', lines: ls };
+    if (ed) { Object.assign(ed, { urgency: v.urg, motif: v.motif, lines: ls }); return done(`${ed.id} modifiée.`); }
+    const d = { id: newId('DES'), escale: e, date: now(), urgency: v.urg, motif: v.motif, status: 'Non traitée', createdBy: meName(), lines: ls };
     DEM_ESC.unshift(d); NOTIFS.unshift({ to: 'M1', date: now(), text: `Nouvelle demande de dotation ${d.id} (${d.escale}, urgence ${d.urgency}).` });
     done(`${d.id} envoyée au magasin central.`);
   };
@@ -302,11 +335,11 @@ function DemEscForm({ fromAlerts }) {
         <Field label="Motif"><Input {...bind('motif')} /></Field>
       </div>
       <LineEditor cols={cols} rows={lines} setRows={setLines} />
-      <Foot><Btn k="pri" on={submit}>Envoyer la demande</Btn></Foot>
+      <Foot><Btn k="pri" on={submit}>{ed ? 'Enregistrer les modifications' : 'Envoyer la demande'}</Btn></Foot>
     </>
   );
 }
-export const openDemEscForm = fromAlerts => openModal(`Nouvelle demande de dotation — ${state.escale}`, 'Transmise au magasin central TNR.', () => <DemEscForm fromAlerts={fromAlerts} />);
+export const openDemEscForm = (fromAlerts, editId) => openModal(`Nouvelle demande de dotation — ${state.escale}`, 'Transmise au magasin central TNR.', () => <DemEscForm fromAlerts={fromAlerts} editId={editId} />);
 
 // ----- Réceptions à confirmer (escale / prestataire) — saisie à l'aveugle -----
 export function ReceptionsDest() {
@@ -326,37 +359,65 @@ export function ReceptionsDest() {
   );
 }
 const blindIdx = (e, complement) => e.lines.map((l, i) => i).filter(i => !complement || transitLeft(e.lines[i]) > 0);
-function BlindCount({ id, complement }) {
-  const e = ENVOIS.find(x => x.id === id), idx = blindIdx(e, complement);
+// Saisie commune (réception à l'aveugle et import du responsable) : quantités, ou références pour le roulant en transit
+function useBlind(e, idx) {
   const [vals, setVals] = useState(() => Object.fromEntries(idx.map(i => [i, e.tmp && e.tmp[i] ? { rec: String(e.tmp[i].rec), ref: String(e.tmp[i].ref) } : { rec: '', ref: '0' }])));
+  const [picks, setPicks] = useState(() => Object.fromEntries(idx.filter(i => pendingRefs(e.lines[i]).length).map(i => [i, (e.tmpRefs || {})[i] || []])));
   const [msg, setMsg] = useState(null);
   const setV = (i, k, x) => setVals(s => ({ ...s, [i]: { ...s[i], [k]: x } }));
-  const template = () => downloadSheet(`reception_${id}`, [['Code', 'Désignation', 'Lot', 'Quantité reçue', 'Quantité refusée'], ...idx.map(i => { const l = e.lines[i]; return [l.code, A(l.code).name, l.lot || '', '', 0]; })]);
+  const template = () => downloadSheet(`reception_${e.id}`, [['Code', 'Désignation', 'Lot', 'Quantité reçue', 'Quantité refusée'], ...idx.map(i => { const l = e.lines[i]; return [l.code, A(l.code).name, l.lot || '', '', 0]; })]);
   const importFile = f => readSheet(f, rows => {
     const { out, errors } = parseImport(rows, idx.map(i => e.lines[i].code), [['rec', 'quantité reçue'], ['ref', 'quantité refusée']]);
     let n = 0; const nv = { ...vals };
-    idx.forEach(i => { const o = out[e.lines[i].code]; if (!o) return; if (o.rec != null) { nv[i] = { ...nv[i], rec: String(o.rec) }; n++; } if (o.ref != null) nv[i] = { ...nv[i], ref: String(o.ref) }; });
+    idx.forEach(i => { const o = out[e.lines[i].code]; if (!o || picks[i]) return; if (o.rec != null) { nv[i] = { ...nv[i], rec: String(o.rec) }; n++; } if (o.ref != null) nv[i] = { ...nv[i], ref: String(o.ref) }; });
     setVals(nv); setMsg({ n, errors });
   });
-  const next = () => {
+  // renvoie { i: { rec, ref } }, ou null après un message d'erreur
+  const read = () => {
     const v = {};
-    for (const i of idx) { const rec = parseInt(vals[i].rec); if (isNaN(rec)) return toast('Renseignez la quantité reçue pour chaque article (0 si rien reçu).'); v[i] = { rec, ref: parseInt(vals[i].ref) || 0 }; }
+    for (const i of idx) {
+      if (picks[i]) { v[i] = { rec: picks[i].length, ref: 0 }; continue; }
+      const rec = parseInt(vals[i].rec); if (isNaN(rec)) { toast('Renseignez la quantité reçue pour chaque article (0 si rien reçu).'); return null; }
+      v[i] = { rec, ref: parseInt(vals[i].ref) || 0 };
+    }
+    return v;
+  };
+  const cells = i => picks[i]
+    ? [<span className="text-[11px] text-slate-500">par référence (ci-dessous)</span>, '']
+    : [<input type="number" min="0" value={vals[i].rec} onChange={ev => setV(i, 'rec', ev.target.value)} className={`${INP} font-semibold`} />,
+      <input type="number" min="0" value={vals[i].ref} onChange={ev => setV(i, 'ref', ev.target.value)} className={INP} />];
+  const ui = (
+    <>
+      <ImportBar onTemplate={template} onFile={importFile} />
+      {msg && (msg.errors.length
+        ? <Danger className="p-2.5"><strong>{msg.n} ligne(s) importée(s)</strong> • {msg.errors.length} erreur(s) :{msg.errors.map((x, i) => <div key={i}>{x}</div>)}</Danger>
+        : <Box className="bg-emerald-50 border-emerald-200 text-emerald-900"><strong>{msg.n} ligne(s) importée(s)</strong></Box>)}
+    </>
+  );
+  const pickers = Object.keys(picks).map(i => (
+    <div key={i} className="p-3 rounded-lg border border-slate-200 bg-slate-50 space-y-1.5">
+      <div className="font-semibold"><ArtLabel code={e.lines[i].code} /> — unités reçues et leur état à la réception</div>
+      <UnitPicker pool={pendingRefs(e.lines[i])} value={picks[i]} onChange={x => setPicks(s => ({ ...s, [i]: x }))} withState hint="cherchez chaque référence reçue ; celles non ajoutées restent en transit à vérifier" />
+    </div>
+  ));
+  return { ui, cells, pickers, read, picks };
+}
+function BlindCount({ id, complement }) {
+  const e = ENVOIS.find(x => x.id === id), idx = blindIdx(e, complement), b = useBlind(e, idx);
+  const next = () => {
+    const v = b.read(); if (!v) return;
     const expected = i => complement ? transitLeft(e.lines[i]) : e.lines[i].qty;
     for (const i of idx) if (v[i].rec + v[i].ref > expected(i) && e.kind === 'ESCALE') return toast(`${A(e.lines[i].code).name} : la saisie dépasse la quantité attendue sur cet envoi.`);
-    e.tmp = v;
+    e.tmp = v; e.tmpRefs = b.picks;
     openBlindCompare(id, complement);
   };
   return (
     <>
       <Stepper steps={['Comptage', 'Comparaison', 'Validation']} cur={1} />
       <Box>{complement ? "Saisissez uniquement ce qui vient d'arriver pour compléter cet envoi." : 'Comptez les articles reçus et saisissez les quantités. Indiquez séparément les articles reçus abîmés (refusés).'}</Box>
-      <ImportBar onTemplate={template} onFile={importFile} />
-      {msg && (msg.errors.length
-        ? <Danger className="p-2.5"><strong>{msg.n} ligne(s) importée(s)</strong> • {msg.errors.length} erreur(s) :{msg.errors.map((x, i) => <div key={i}>{x}</div>)}</Danger>
-        : <Box className="bg-emerald-50 border-emerald-200 text-emerald-900"><strong>{msg.n} ligne(s) importée(s)</strong></Box>)}
-      <Table heads={['Article', 'Lot', 'Qté reçue (bon état)', 'Qté refusée (abîmée)']} rows={idx.map(i => { const l = e.lines[i]; return [<ArtLabel code={l.code} />, l.lot || '—',
-        <input type="number" min="0" value={vals[i].rec} onChange={ev => setV(i, 'rec', ev.target.value)} className={`${INP} font-semibold`} />,
-        <input type="number" min="0" value={vals[i].ref} onChange={ev => setV(i, 'ref', ev.target.value)} className={INP} />]; })} />
+      {b.ui}
+      <Table heads={['Article', 'Lot', 'Qté reçue (bon état)', 'Qté refusée (abîmée)']} rows={idx.map(i => { const l = e.lines[i]; return [<ArtLabel code={l.code} />, l.lot || '—', ...b.cells(i)]; })} />
+      {b.pickers}
       <Foot><Btn k="pri" on={next}>Étape suivante : comparaison</Btn></Foot>
     </>
   );
@@ -364,6 +425,23 @@ function BlindCount({ id, complement }) {
 function openBlindReception(id, complement = false) {
   const e = ENVOIS.find(x => x.id === id);
   openModal(`${complement ? 'Réception complémentaire' : 'Réception'} de ${e.id}`, `${STORE(e.dest).label} • envoyé le ${e.date}`, () => <BlindCount id={id} complement={complement} />);
+}
+// Écritures de la réception (e.tmp / e.tmpRefs) ; renvoie le message de fin
+function finalizeBlind(e, idx, complement, proof) {
+  if (proof) { e.justif = proof.file; e.cause = proof.cause; }
+  idx.forEach(i => { const l = e.lines[i], v = e.tmp[i]; l.received = (l.received || 0) + v.rec; l.refused = (l.refused || 0) + v.ref; if (v.rec) { addStock(A(l.code), e.dest, v.rec, { lot: l.lot, expiry: lotExpiry(l.code, l.lot) }); logMove(e.id, `${complement ? 'Réception complémentaire' : 'Réception confirmée'} ${STORE(e.dest).short}`, l.code, e.dest, v.rec); } });
+  applyRefRec(e, Object.values(e.tmpRefs || {}).flat());
+  (e.receptions = e.receptions || []).push({ date: now(), by: me(), complement, detail: idx.map(i => `${A(e.lines[i].code).name} +${e.tmp[i].rec}${e.tmp[i].ref ? ` (refusé ${e.tmp[i].ref})` : ''}`).join(', ') });
+  delete e.tmp; delete e.tmpRefs;
+  const left = sum(e.lines, transitLeft), refused = sum(e.lines, l => l.refused || 0);
+  if (e.kind === 'PREST') e.status = proof ? 'Écart justifié' : 'Reçu conforme';
+  else e.status = left ? 'Partiellement reçu' : complement ? 'Reçu (complété)' : refused ? 'Reçu avec refus' : 'Reçu conforme';
+  e.receivedBy = me(); e.receivedAt = now();
+  LAST_COUNT[e.dest] = `${TODAY} (réception ${e.id})`;
+  NOTIFS.unshift({ to: 'M1', date: now(), text: e.kind === 'PREST' ? (proof ? `ALERTE : écart à la réception de ${e.id} (${STORE(e.dest).short}) — ${e.cause}, justificatif ${e.justif}.` : `Transfert ${e.id} réceptionné conforme par ${STORE(e.dest).short}.`)
+    : left ? `Réception partielle de ${e.id} par ${e.dest} : ${left} unité(s) en transit à vérifier.` : `Envoi ${e.id} entièrement reçu par ${e.dest}${complement ? ' (après réception complémentaire)' : ''}.` });
+  return e.kind === 'PREST' ? (proof ? 'Réception enregistrée avec écart justifié. Le magasin central est alerté.' : `Réception conforme : transfert ${e.id} réussi.`)
+    : left ? `Réception enregistrée : ${left} unité(s) restent en transit à vérifier sur ${e.id}.` : `Envoi ${e.id} entièrement reçu.`;
 }
 function BlindCompare({ id, complement }) {
   const e = ENVOIS.find(x => x.id === id), idx = blindIdx(e, complement), vals = e.tmp;
@@ -373,19 +451,8 @@ function BlindCompare({ id, complement }) {
   const [cause, setCause] = useState('Colis manquant au débarquement (réserve signée)');
   const [file, setFile] = useState('');
   const finalize = () => {
-    if (needProof) { if (!file) return toast('Pièce justificative obligatoire en cas de différence.'); e.justif = file; e.cause = cause; }
-    idx.forEach(i => { const l = e.lines[i], v = e.tmp[i]; l.received = (l.received || 0) + v.rec; l.refused = (l.refused || 0) + v.ref; if (v.rec) { addStock(A(l.code), e.dest, v.rec); logMove(e.id, `${complement ? 'Réception complémentaire' : 'Réception confirmée'} ${STORE(e.dest).short}`, l.code, e.dest, v.rec); } });
-    (e.receptions = e.receptions || []).push({ date: now(), by: me(), complement, detail: idx.map(i => `${A(e.lines[i].code).name} +${e.tmp[i].rec}${e.tmp[i].ref ? ` (refusé ${e.tmp[i].ref})` : ''}`).join(', ') });
-    delete e.tmp;
-    const lft = sum(e.lines, transitLeft), refused = sum(e.lines, l => l.refused || 0);
-    if (e.kind === 'PREST') e.status = needProof ? 'Écart justifié' : 'Reçu conforme';
-    else e.status = lft ? 'Partiellement reçu' : complement ? 'Reçu (complété)' : refused ? 'Reçu avec refus' : 'Reçu conforme';
-    e.receivedBy = me(); e.receivedAt = now();
-    LAST_COUNT[e.dest] = `${TODAY} (réception ${e.id})`;
-    NOTIFS.unshift({ to: 'M1', date: now(), text: e.kind === 'PREST' ? (needProof ? `ALERTE : écart à la réception de ${e.id} (${STORE(e.dest).short}) — ${e.cause}, justificatif ${e.justif}.` : `Transfert ${e.id} réceptionné conforme par ${STORE(e.dest).short}.`)
-      : lft ? `Réception partielle de ${e.id} par ${e.dest} : ${lft} unité(s) en transit à vérifier.` : `Envoi ${e.id} entièrement reçu par ${e.dest}${complement ? ' (après réception complémentaire)' : ''}.` });
-    done(e.kind === 'PREST' ? (needProof ? 'Réception enregistrée avec écart justifié. Le magasin central est alerté.' : `Réception conforme : transfert ${e.id} réussi.`)
-      : lft ? `Réception enregistrée : ${lft} unité(s) restent en transit à vérifier sur ${e.id}.` : `Envoi ${e.id} entièrement reçu.`);
+    if (needProof && !file) return toast('Pièce justificative obligatoire en cas de différence.');
+    done(finalizeBlind(e, idx, complement, needProof ? { file, cause } : null));
   };
   return (
     <>
@@ -412,122 +479,38 @@ function openBlindCompare(id, complement) {
   const ecart = idx.some(i => vals[i].rec !== expected(i) || vals[i].ref > 0);
   openModal(`Comparaison — ${e.id}`, ecart ? (escale ? 'Différence constatée : elle reste en transit à vérifier.' : 'Différence constatée : pièce justificative obligatoire.') : 'Quantités conformes.', () => <BlindCompare id={id} complement={complement} />);
 }
-
-// =========================================================================
-// COMPLÉMENTS URGENTS
-// =========================================================================
-export function Urgences() {
-  const local = state.role === 'escale' && !isTNR();
-  const list = URGENTS.filter(u => state.role !== 'escale' || u.escale === state.escale);
-  const sub = local ? "Le complément urgent d'une escale est servi sur son propre stock : enregistrez la sortie avec le vol, le motif, l'heure et la personne qui l'autorise. Aucun article ne vient de Tananarive."
-    : isTNR() ? 'Escale TNR : la demande multi-articles est validée par le responsable du magasin central. Chaque ligne est servie par le magasin du prestataire et/ou le magasin central (transfert vers le prestataire).'
-    : 'Escales NOS, DIE, TMM : sorties urgentes sur leur propre stock (information). Escale TNR : demandes à valider par le responsable, servies par le prestataire et/ou le magasin central.';
-  return (
-    <>
-      <PageHead crumb="Prestations à bord › Complément urgent" title={local ? `Compléments urgents — escale ${state.escale}` : 'Compléments urgents'} sub={sub}
-        actions={<><Btn on={exportUrgents}>Exporter</Btn>{state.role === 'escale' && <Btn k="red" on={() => openUrgentForm()}>{local ? "+ Sortie urgente sur le stock de l'escale" : '+ Demande de complément urgent'}</Btn>}</>} />
-      <Table heads={['N°', 'Type', 'Escale', 'Vol', 'Heure', 'Motif', 'Articles', 'Statut', '']}
-        rows={list.map(u => ({ on: () => openUrgent(u.id), c: [<Mono>{u.id}</Mono>, u.type === 'LOCAL' ? 'Sortie sur stock escale' : 'Demande TNR', u.escale, u.flight, u.time, u.motif, <LinesTxt lines={u.lines} />, <Pill>{u.status}</Pill>,
-          isResp() && u.type === 'TNR' && u.status === 'En attente' ? <Mini on={() => openUrgent(u.id)}>Examiner</Mini> : ''] }))} />
-    </>
-  );
-}
-function exportUrgents() {
-  const rows = [['N°', 'Escale', 'Vol', 'Heure', 'Motif', 'Article', 'Quantité', 'Statut']];
-  URGENTS.filter(u => state.role !== 'escale' || u.escale === state.escale).forEach(u => u.lines.forEach(l => rows.push([u.id, u.escale, u.flight, u.time, u.motif, A(l.code).name, l.qty, u.status])));
-  downloadCsv('complements_urgents.csv', rows);
-}
-function UrgentForm({ fid }) {
-  const e = state.escale, local = !isTNR(), pick = fid ? FLIGHTS.find(f => f.id === fid) : null;
-  const fl = FLIGHTS.filter(f => f.date === (pick ? pick.date : TODAY) && myFlight(f)).map(f => [f.id, flightLabel(f)]);
-  const codes = ARTICLES.filter(a => a.active && !a.reuse && (!local || avail(a, e) > 0)).map(a => a.code);
-  const cols = [{ k: 'code', type: 'art', span: 8, label: local ? `Article (disponible ${e})` : 'Article', codes }, { k: 'qty', span: 3, label: 'Quantité' }];
-  const [v, bind] = useForm({ vol: pick ? pick.id : (fl[0] || [''])[0], motif: 'Surbooking', time: '14:30', auth: `Chef d'escale ${e}` });
-  const [lines, setLines, read] = useLines(cols, [{}]);
+// Le responsable reçoit le fichier de réception de l'escale (par e-mail par exemple) et l'enregistre pour son compte ; un écart est justifié par un PV
+function RespReception({ id }) {
+  const e = ENVOIS.find(x => x.id === id), idx = e.lines.map((l, i) => i).filter(i => transitLeft(e.lines[i]) > 0), b = useBlind(e, idx);
+  const [v, bind] = useForm({ src: '', pv: '', pvFile: '' });
   const submit = () => {
-    const ls = read().filter(l => l.qty > 0);
-    if (!ls.length) return toast('Ajoutez au moins un article.');
-    if (local) {
-      for (const l of ls) if (l.qty > avail(A(l.code), e)) return toast(`${A(l.code).name} : quantité supérieure au disponible de l'escale (${avail(A(l.code), e)}).`);
-      if (!v.auth.trim()) return toast('Indiquez la personne qui autorise la sortie.');
-    }
-    const f = FLIGHTS.find(x => x.id === v.vol);
-    const u = { id: newId('URG'), type: local ? 'LOCAL' : 'TNR', escale: e, flight: flightLabel(f), flightId: v.vol, date: f.date, time: local ? v.time : '14:30', by: me(), authBy: local ? v.auth : '', motif: v.motif, status: local ? 'Sortie effectuée' : 'En attente', lines: ls };
-    URGENTS.unshift(u);
-    if (local) {
-      ls.forEach(l => { addStock(A(l.code), e, -l.qty); logMove(u.id, `Sortie urgente ${u.flight}`, l.code, e, -l.qty); });
-      NOTIFS.unshift({ to: 'M1', date: now(), text: `Information : sortie urgente ${u.id} sur le stock de ${e} (${u.motif}).` });
-      const low = ls.filter(l => escMin(A(l.code), e) && avail(A(l.code), e) < escMin(A(l.code), e));
-      return done(`${u.id} : sortie enregistrée sur le stock ${e}.${low.length ? " Seuil atteint : créez une demande de dotation depuis l'alerte." : ''}`);
-    }
-    NOTIFS.unshift({ to: 'M1', date: now(), text: `Complément urgent ${u.id} (escale TNR) à valider.` });
-    done(`${u.id} transmis au responsable du magasin central.`);
+    const vals = b.read(); if (!vals) return;
+    for (const i of idx) if (vals[i].rec + vals[i].ref > transitLeft(e.lines[i])) return toast(`${A(e.lines[i].code).name} : la saisie dépasse la quantité attendue.`);
+    const miss = idx.map(i => [i, transitLeft(e.lines[i]) - vals[i].rec - vals[i].ref]), ecart = miss.some(([, q]) => q) || idx.some(i => vals[i].ref);
+    const pv = v.pv.trim();
+    if (ecart && (!pv || !v.pvFile)) return toast("Écart constaté : numéro et fichier du PV d'écart obligatoires.");
+    e.tmp = vals; e.tmpRefs = b.picks;
+    finalizeBlind(e, idx, e.status === 'Partiellement reçu', null);
+    if (ecart) { miss.forEach(([i, q]) => { if (q > 0) e.lines[i].lost = (e.lines[i].lost || 0) + q; }); e.pv = { num: pv, file: v.pvFile }; e.status = 'Reçu avec écart (PV)'; }
+    e.receivedBy = `${me()} pour le compte de l'escale ${e.dest}`; e.respImport = v.src || '—';
+    e.receptions[e.receptions.length - 1].by = e.receivedBy;
+    done(`Réception de ${e.id} enregistrée pour le compte de ${e.dest}${ecart ? ` (écart clos par le PV ${pv})` : ''}.`);
   };
   return (
     <>
-      <div className="grid sm:grid-cols-2 gap-3">
-        <Field label="Vol concerné"><Select {...bind('vol')} opts={fl} /></Field>
-        <Field label="Motif"><Select {...bind('motif')} opts={['Surbooking', 'Ajout de passagers dernière minute', 'Retard / correspondance', "Changement d'appareil", 'Autre']} /></Field>
-        {local && <><Field label="Heure de la sortie"><Input {...bind('time')} /></Field><Field label="Autorisée par"><Input {...bind('auth')} /></Field></>}
+      {b.ui}
+      <Table heads={['Article', 'Lot', '>Attendu', 'Qté reçue (bon état)', 'Qté refusée (abîmée)']} rows={idx.map(i => { const l = e.lines[i]; return [<ArtLabel code={l.code} />, l.lot || '—', fmt(transitLeft(l)), ...b.cells(i)]; })} />
+      {b.pickers}
+      <div className="grid sm:grid-cols-3 gap-3">
+        <Field label="Fichier reçu de l'escale"><FileInput onChange={bind('src').onChange} /></Field>
+        <Field label="N° du PV d'écart (si écart)"><Input {...bind('pv')} /></Field>
+        <Field label="PV signé (fichier)"><FileInput onChange={bind('pvFile').onChange} /></Field>
       </div>
-      <LineEditor cols={cols} rows={lines} setRows={setLines} />
-      <Foot><Btn k="red" on={submit}>{local ? 'Enregistrer la sortie urgente' : 'Transmettre au magasin central'}</Btn></Foot>
+      <Foot><Btn k="pri" on={submit}>Valider la réception</Btn></Foot>
     </>
   );
 }
-export function openUrgentForm(fid) {
-  const e = state.escale, local = !isTNR();
-  openModal(local ? `Sortie urgente — stock de l'escale ${e}` : 'Demande de complément urgent — escale TNR', local ? "Servie directement sur le stock de l'escale. Le stock diminue à l'enregistrement." : 'Transmise immédiatement au responsable du magasin central pour validation.', () => <UrgentForm fid={fid} />);
-}
-function UrgentDetail({ id }) {
-  const u = URGENTS.find(x => x.id === id), resp = isResp() && u.type === 'TNR' && u.status === 'En attente';
-  const [split, setSplit] = useState(() => u.lines.map(l => { const esd = Math.min(l.qty, Math.max(0, avail(A(l.code), 'PREST_ESD'))); return { esd, m1: l.qty - esd }; }));
-  const [v, bind] = useForm({ hors: 'Non', accord: '' });
-  const setS = (i, k, x) => setSplit(s => s.map((r, j) => j === i ? { ...r, [k]: x } : r));
-  const head = <KV pairs={[['Type', u.type === 'LOCAL' ? `Sortie sur stock ${u.escale}` : 'Demande escale TNR'], ['Émetteur', u.by], ['Motif', u.motif], ['Statut', <Pill>{u.status}</Pill>], ['Vol', u.flight], ['Heure', u.time], [u.type === 'LOCAL' ? 'Autorisée par' : 'Validé par', u.authBy || u.validatedBy || '—'], ['Hors horaires', u.hors || 'Non']]} />;
-  if (u.type === 'LOCAL') return <>{head}<Table heads={['Article', '>Quantité sortie', `>Disponible ${u.escale} (après)`]} rows={u.lines.map(l => [<ArtLabel code={l.code} />, fmt(l.qty), fmt(avail(A(l.code), u.escale))])} /></>;
-  const decide = ok => {
-    if (!ok) { u.status = 'Refusée'; u.validatedBy = me(); return done(`${u.id} refusé.`); }
-    if (v.hors === 'Oui' && !v.accord.trim()) return toast("Ouverture hors horaires : l'accord préalable du responsable des prestations à bord est requis.");
-    const sp = u.lines.map((l, i) => ({ l, esd: +split[i].esd || 0, m1: +split[i].m1 || 0 }));
-    for (const x of sp) {
-      const a = A(x.l.code);
-      if (x.esd + x.m1 !== x.l.qty) return toast(`${a.name} : ESD + M1 doit égaler la quantité demandée (${x.l.qty}).`);
-      if (x.esd > avail(a, 'PREST_ESD')) return toast(`${a.name} : stock ESD insuffisant (${avail(a, 'PREST_ESD')}).`);
-      if (x.m1 > avail(a, 'M1')) return toast(`${a.name} : stock M1 insuffisant (${avail(a, 'M1')}).`);
-    }
-    u.status = 'Validée'; u.validatedBy = me(); u.hors = v.hors === 'Oui' ? `Oui — accord ${v.accord}` : 'Non';
-    sp.forEach(x => { x.l.fromEsd = x.esd; x.l.fromM1 = x.m1; const k = `${u.date}|${x.l.code}`; URG_ALLOW[k] = (URG_ALLOW[k] || 0) + x.l.qty; });
-    const gaps = sp.filter(x => x.m1 > 0).map(x => ({ code: x.l.code, qty: x.m1, lot: firstLot(x.l.code) }));
-    let msg = `${u.id} validé : quantités autorisées au-delà de l'estimation du jour.`;
-    if (gaps.length) {
-      const env = { id: newId('ENV'), kind: 'PREST', dest: 'PREST_ESD', src: u.id, parent: '', date: now(), status: 'En transit', motif: `Complément urgent ${u.id}`, sentBy: me(), lines: gaps };
-      ENVOIS.unshift(env);
-      gaps.forEach(g => { const a = A(g.code); addStock(a, 'M1', -g.qty); const lt = a.lots.find(x => x.lot === g.lot); if (lt) lt.qty = Math.max(0, lt.qty - g.qty); logMove(env.id, 'Transfert urgent → ESD (en transit)', g.code, 'M1', -g.qty); });
-      NOTIFS.unshift({ to: 'PREST', date: now(), text: `Transfert urgent ${env.id} en transit vers ESD (${u.id}).` });
-      msg += ` Part servie par le magasin central : transfert ${env.id} vers le prestataire.`;
-    }
-    NOTIFS.unshift({ to: 'TNR', date: now(), text: `Complément urgent ${u.id} validé.` });
-    done(msg);
-  };
-  return (
-    <>
-      {head}
-      <Table heads={['Article', '>Demandé', '>Disponible ESD', '>Disponible M1', '>Servi par ESD', '>Servi par M1 (transfert → ESD)']}
-        rows={u.lines.map((l, i) => { const a = A(l.code); return [<ArtLabel code={l.code} />, fmt(l.qty), fmt(avail(a, 'PREST_ESD')), fmt(avail(a, 'M1')),
-          resp ? <input type="number" min="0" value={split[i].esd} onChange={e => setS(i, 'esd', e.target.value)} className={NUM_SM} /> : fmt(l.fromEsd ?? '—'),
-          resp ? <input type="number" min="0" value={split[i].m1} onChange={e => setS(i, 'm1', e.target.value)} className={NUM_SM} /> : fmt(l.fromM1 ?? '—')]; })} />
-      {resp && <>
-        <div className="grid sm:grid-cols-2 gap-3">
-          <Field label="Ouverture du magasin hors horaires ?"><Select {...bind('hors')} opts={['Non', 'Oui']} /></Field>
-          <Field label="Si oui : accord préalable du responsable des prestations à bord (nom)"><Input {...bind('accord')} /></Field>
-        </div>
-        <Actions><Btn k="red" on={() => decide(false)}>Refuser</Btn><Btn k="ok" on={() => decide(true)}>Valider l'urgence</Btn></Actions>
-      </>}
-    </>
-  );
-}
-export function openUrgent(id) {
-  const u = URGENTS.find(x => x.id === id);
-  openModal(`Complément urgent ${u.id}`, u.type === 'LOCAL' ? `${u.escale} • ${u.flight}` : `Escale TNR • ${u.flight} • ${u.time}`, () => <UrgentDetail id={id} />);
+function openRespReception(id) {
+  const e = ENVOIS.find(x => x.id === id);
+  openModal(`Réception de ${e.id} pour le compte de l'escale ${e.dest}`, "Fichier de réception transmis par l'escale : importez-le (ou saisissez les quantités). En cas d'écart, un PV est obligatoire et l'écart est clos. Le circuit de réception de l'escale ne change pas.", () => <RespReception id={id} />);
 }
