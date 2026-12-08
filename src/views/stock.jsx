@@ -7,7 +7,7 @@ import {
 } from '../data/db';
 import {
   A, STORE, fmt, sum, avail, cover, transitTo, me, isMag, isResp, isTNR, canAdmin, mga, parseFr, byArrival, frDate,
-  computeAlerts, lineStatus, escSummary, escMin, escTarget, COUNT_MAX_DAYS, transitLeft, escLots, nextExpiry, recovOf
+  computeAlerts, lineStatus, escSummary, escMin, escTarget, COUNT_MAX_DAYS, transitLeft, escLots, nextExpiry, recovOf, LOT_STORE
 } from '../lib/helpers';
 import { downloadSheet, readSheet, parseImport } from '../lib/files';
 import { navigate } from '../lib/nav';
@@ -121,8 +121,8 @@ export function openStockDetail(code, s) {
       <>
         <KV pairs={[['Enregistré', fmt(a.stocks[s] || 0) + ' ' + a.unit], ['Bloqué', fmt(a.blocked[s] || 0)], ['Disponible', fmt(avail(a, s))], ['En transit (entrant)', fmt(transitTo(code, s))], ['Dernier comptage', LAST_COUNT[s] || '—'], ['Unité / carton', `${a.unit} • ${a.packQty}/carton`], ['Couverture M1', cover(a)], ['PMP actuel', mga(a.price)], ['PMP au ' + VALO_DATE, mga(a.pricePrev)], ['Valeur', mga((a.stocks[s] || 0) * a.pricePrev)], ['Périssable', a.perishable ? 'Oui' : 'Non']]} />
         {s === 'M1' && <><H3>Lots</H3><Table heads={['Lot', "Date d'entrée", 'Date de péremption', '>Quantité']} rows={[...a.lots].sort(byArrival).map(l => [<Mono>{l.lot}</Mono>, l.arrival, frDate(l.expiry), fmt(l.qty)])} /></>}
-        {ESCALES.includes(s) && <>
-          <H3>Lots en escale (ordre de sortie : récupérés, puis péremption la plus proche)</H3>
+        {LOT_STORE(s) && <>
+          <H3>Lots du magasin (ordre de sortie : récupérés, puis péremption la plus proche)</H3>
           <Table heads={['Lot', "Date d'entrée", 'Date de péremption', 'État', '>Quantité']} empty="Aucun lot." rows={escLots(a, s).map(l => [<Mono>{l.lot}</Mono>, l.arrival, l.expiry ? frDate(l.expiry) : '—', <Pill>{l.rec ? 'Récupéré' : 'Normal'}</Pill>, fmt(l.qty)])} />
           {(a.lastIn || {})[s] && <div className="text-xs text-slate-600">Prix unitaire de la dernière entrée : <strong>{mga(a.lastIn[s].price)}</strong> (le {a.lastIn[s].date})</div>}
         </>}

@@ -32,15 +32,12 @@ export function Recuperations() {
   const dayFlights = [...new Set(FLIGHTS.filter(f => f.date === day).map(f => f.num))];
   if (state.recFlight && !dayFlights.includes(state.recFlight)) state.recFlight = '';
   const todo = mine.filter(recupTodo), list = mine.filter(r => r.date === day && (!state.recFlight || r.flight === state.recFlight));
-  const open = RECOVERIES.filter(r => r.date === TODAY && r.status === 'Saisie' && isNormalTNR(r)), tot = {};
-  open.forEach(r => r.lines.forEach(l => { tot[l.code] = tot[l.code] || { ok: 0, bad: 0 }; tot[l.code].ok += l.ok; tot[l.code].bad += l.bad; }));
-  const t = tabOf(v, todo.length ? 'todo' : 'jour'), showAff = !site || site === 'TNR', dec = can('recup_decision');
+  const t = tabOf(v, todo.length ? 'todo' : 'jour'), dec = can('recup_decision');
   const rTbl = L => <Table heads={['N°', 'Site', 'Vol', 'Trajet', 'Motif', '>Récupéré', '>Utilisable', '>Écarté', 'Statut', '']} empty="Aucune récupération."
     rows={L.map(r => ({ on: () => openRecovery(r.id), c: [<Mono>{r.id}</Mono>, r.site, <Mono>{r.flight}</Mono>, r.route, r.motif, fmt(sum(r.lines, l => l.rec)), fmt(sum(r.lines, l => l.ok)), fmt(sum(r.lines, l => l.bad)), <Pill>{r.status}</Pill>,
       recupTodo(r) ? <Mini on={() => openRecovery(r.id)}>Traiter</Mini> : ''] }))} />;
   const pick = (k, x) => { state[k] = x; refresh(); };
-  const body = t === 'todo' ? rTbl(todo)
-    : t === 'jour' ? (
+  const body = t === 'jour' ? (
       <>
         <div className={`frappe-card p-3 grid grid-cols-1 ${site ? 'sm:grid-cols-2' : 'sm:grid-cols-3'} gap-3 text-xs`}>
           {!site && <Field label="Site"><Select value={state.recSite || ''} onChange={x => pick('recSite', x)} opts={[['', 'Tous les sites'], 'TNR', ...ESCALES]} /></Field>}
@@ -49,18 +46,14 @@ export function Recuperations() {
         </div>
         {rTbl(list)}
       </>
-    ) : t === 'etat' ? <Remise /> : (
-      <Card title={`Retours normaux à TNR du ${TODAY} à affecter aux dotations du ${TOMORROW} (${open.length} récupération(s))`} extra={dec && open.length > 0 && <Btn k="pri" on={openAssign}>Prévisualiser l'affectation</Btn>}>
-        <Table heads={['Article', '>Utilisable (à affecter)', '>Écarté']} empty="Toutes les récupérations du jour sont affectées." rows={Object.entries(tot).filter(([c]) => artHit(c)).map(([c, x]) => [<ArtLabel code={c} />, <strong>{fmt(x.ok)}</strong>, fmt(x.bad)])} />
-      </Card>
-    );
+    ) : t === 'etat' ? <Remise /> : rTbl(todo);
   return (
     <>
       <PageHead crumb="Prestations à bord › Récupération après vol" title={site ? `Récupérations après vol — site ${site}` : 'Récupérations après vol'}
-        sub="Saisie (ou import) par l'intervenant de récupération du service PAB, ou par le responsable du magasin. Contrôle → détails transmis au service PAB → entrée en stock avec l'état « récupéré » (sortie prioritaire) → décision du service PAB ou du responsable du magasin : retour au magasin central, affectation à un vol choisi ou maintien en stock (l'article redevient normal et suit le FEFO). Les avions reviennent toujours à TNR : la récupération s'y fait (retour normal : affectation aux dotations du lendemain). En escale, c'est une exception ; l'intervenant la fait directement, sans validation préalable."
+        sub="Saisie (ou import) par l'intervenant de récupération du service PAB, ou par le responsable du magasin. Contrôle → détails transmis au service PAB → entrée en stock avec l'état « récupéré » (sortie prioritaire) → décision du service PAB ou du responsable du magasin : retour au magasin central, affectation à un vol choisi ou maintien en stock (l'article redevient normal et suit le FEFO). Les avions reviennent toujours à TNR : la récupération s'y fait (retour normal : entrée directe en stock prestataire avec l'état « récupéré », sans décision ; les dotations générées 2 h avant les vols suivants les prennent en premier). En escale, c'est une exception ; l'intervenant la fait directement, sans validation préalable."
         actions={<><Btn on={exportRecup}>Exporter la liste</Btn>{can('recup_saisie') && !(state.role === 'escale' && isTNR()) && <Btn k="pri" on={() => openRecoveryForm({ site: site || 'TNR' })}>+ Saisir une récupération</Btn>}</>} />
       {isMag() && <div className="frappe-card p-3"><SearchBox k="recQ" ph="Rechercher un article (code ou désignation)..." /></div>}
-      <VTabs v={v} cur={t} items={[['todo', 'À traiter par moi', todo.length], ['jour', 'Saisies', list.length], ...(showAff ? [['aff', 'Affectation TNR (lendemain)', open.length]] : []), ...(dec ? [['etat', 'Roulant & linge à remettre en état', ROULANT.filter(u => BAD(u.state) && !u.flight).length]] : [])]} />
+      <VTabs v={v} cur={t} items={[['todo', 'À traiter par moi', todo.length], ['jour', 'Saisies', list.length], ...(dec ? [['etat', 'Roulant & linge à remettre en état', ROULANT.filter(u => BAD(u.state) && !u.flight).length]] : [])]} />
       {body}
     </>
   );
@@ -126,8 +119,8 @@ function RecoveryForm({ r, site, f, fl, dot }) {
     if (!normal && recStore(site) === 'M1' && m1Frozen()) return toast(frozenMsg());
     let rc = r;
     if (!rc) { rc = { id: newId('RCP'), site, date: TODAY, flight: f.num, flightId: f.id, route: f.route, by: me(), createdBy: meName() }; RECOVERIES.unshift(rc); }
-    Object.assign(rc, { motif, lines: kept.map(({ checked, ...l }) => l), status: normal ? 'Saisie' : kept.some(l => l.ok) ? 'En stock — décision attendue' : 'Décidée' });
-    if (!normal) {
+    Object.assign(rc, { motif, lines: kept.map(({ checked, ...l }) => l), status: normal ? 'En stock (récupéré)' : kept.some(l => l.ok) ? 'En stock — décision attendue' : 'Décidée' });
+    {
       const st = recStore(site); rc.store = st;
       kept.filter(l => l.ok).forEach(l => { const a = A(l.code); addStock(a, st, l.ok, { lot: `REC-${rc.id.slice(-4)}`, rec: true }); a.recov[st] = (a.recov[st] || 0) + l.ok; logMove(rc.id, `Entrée récupérés (${motif}, vol ${f.num}) — état « récupéré »`, l.code, st, l.ok); });
     }
@@ -148,7 +141,7 @@ function RecoveryForm({ r, site, f, fl, dot }) {
       if (lq) LINGE_VOLS.push({ flight: f.num, date: TODAY, out: lq, back: lq - miss, cr: rc.id });
     }
     NOTIFS.unshift({ to: 'PAB', date: now(), text: `Récupération ${rc.id} (${site}, vol ${f.num}, ${motif}) contrôlée : ${kept.map(l => `${A(l.code).name} utilisé ${l.used}, ${l.ok} utilisable(s) / ${l.bad} écarté(s)`).join(', ') || 'aucun consommable'}${U.length ? ` ; chariots : ${U.map(x => `${x.ref} ${x.st.toLowerCase()}`).join(', ')}` : ''}${rc.linge ? ` ; linge : ${rc.linge.wash} en lavage, ${rc.linge.rep} en réparation, ${rc.linge.miss} manquant(s)` : ''}.` });
-    done(normal ? `${rc.id} enregistrée : consommables à affecter en fin de journée aux dotations du ${TOMORROW}.` : `${rc.id} enregistrée${kept.some(l => l.ok) ? ` : ${sum(kept, l => l.ok)} article(s) entrés en stock ${STORE(rc.store).short} (état « récupéré »), décision attendue` : ''}.`);
+    done(normal ? `${rc.id} enregistrée : ${sum(kept, l => l.ok)} article(s) utilisable(s) en stock prestataire avec l'état « récupéré » ; ils seront pris en premier par les prochaines dotations.` : `${rc.id} enregistrée${kept.some(l => l.ok) ? ` : ${sum(kept, l => l.ok)} article(s) entrés en stock ${STORE(rc.store).short} (état « récupéré »), décision attendue` : ''}.`);
   };
   const num = (i, k, ro) => <input type="number" min="0" value={rows[i][k]} readOnly={ro} tabIndex={ro ? -1 : undefined} onChange={e => upd(i, k, e.target.value)} className={`${INP} font-semibold ${ro ? 'bg-slate-100' : ''}`} />;
   return (
@@ -238,7 +231,7 @@ function RecoveryDetail({ id }) {
   const D = useRecoveryDecision({ r }), draft = r.status === 'Saisie' && isCreator(r);
   return (
     <>
-      {isNormalTNR(r) ? <Stepper steps={['Saisie & contrôle', 'Affectation aux dotations du lendemain']} cur={r.status === 'Saisie' ? 2 : 3} /> : <Stepper steps={RECUP_STEPS} cur={recupStep(r)} />}
+      {isNormalTNR(r) ? <Stepper steps={['Saisie & contrôle', 'Entrée en stock prestataire « récupéré » (prise en premier par les dotations)']} cur={3} /> : <Stepper steps={RECUP_STEPS} cur={recupStep(r)} />}
       <KV pairs={[['Motif', r.motif], ['Saisi par', r.by], ['Statut', <Pill>{r.status}</Pill>], ["Magasin d'entrée", r.store ? STORE(r.store).short : isNormalTNR(r) ? 'aucun (affectation)' : '—'], ['Affectation', r.assigned || '—'], ['Justification', r.just || '—']]} />
       {r.lines.length
         ? <Table heads={['Article', '>Chargé', '>Utilisé à bord', '>Récupéré', '>Utilisable', '>Écarté', 'Péremption', 'Décision']}
@@ -257,48 +250,6 @@ export function openRecovery(id) {
   const r = RECOVERIES.find(x => x.id === id);
   openModal(`Récupération ${r.id}`, `Site ${r.site} • vol ${r.flight} (${r.route}) • ${r.date}`, () => <RecoveryDetail id={id} />);
 }
-
-// ----- Affectation des retours normaux TNR aux dotations du lendemain -----
-function AssignForm() {
-  const [ctx] = useState(() => {
-    const recs = RECOVERIES.filter(r => r.date === TODAY && r.status === 'Saisie' && isNormalTNR(r)), tot = {};
-    recs.forEach(r => r.lines.forEach(l => { if (l.ok > 0) tot[l.code] = (tot[l.code] || 0) + l.ok; }));
-    const fl = FLIGHTS.filter(f => f.date === TOMORROW && f.load && !f.prepared);
-    return { recs: recs.map(r => r.id), tot, codes: Object.keys(tot), fl };
-  });
-  const { recs, tot, codes, fl } = ctx;
-  const need = (f, c) => Math.max(0, qtyIn(dotationFor(f), c) - (f.recovered[c] || 0));
-  const [alloc, setAlloc] = useState(() => {
-    const al = {};
-    codes.forEach(c => { let left = tot[c]; al[c] = {}; fl.forEach(f => { const q = Math.min(left, need(f, c)); al[c][f.id] = q; left -= q; }); });
-    return al;
-  });
-  const val = (c, id) => +alloc[c][id] || 0;
-  const submit = () => {
-    for (const c of codes) {
-      const s = sum(fl, f => val(c, f.id));
-      if (s !== tot[c]) return toast(`${A(c).name} : ${s} affecté(s) sur ${tot[c]} récupéré(s). Tout doit être affecté.`);
-      for (const f of fl) { const v = val(c, f.id), n = need(f, c); if (v > n) return toast(`${f.num} : ${v} ${A(c).name} dépasse le besoin du vol (${n}).`); }
-    }
-    codes.forEach(c => fl.forEach(f => { const v = val(c, f.id); if (v) f.recovered[c] = (f.recovered[c] || 0) + v; }));
-    recs.forEach(id => { const r = RECOVERIES.find(x => x.id === id); r.status = 'Affectée'; r.assigned = `Dotations du ${TOMORROW}`; });
-    done(`Affectation validée : les articles récupérés réduisent la sortie nette du stock prestataire pour les vols du ${TOMORROW} (aucune entrée en magasin).`);
-  };
-  return (
-    <>
-      <Stepper steps={['Saisie des récupérations', 'Total du jour', 'Affectation aux dotations', 'Validation']} cur={3} />
-      <Table heads={['Article', ...fl.map(f => `>${f.num} • ${f.service} • ${f.pax} pax`), '>Total récupéré', '>Reste à affecter']}
-        rows={codes.map(c => {
-          const rest = tot[c] - sum(fl, f => val(c, f.id));
-          return [<ArtLabel code={c} />,
-            ...fl.map(f => <><input type="number" min="0" value={alloc[c][f.id]} onChange={e => setAlloc(s => ({ ...s, [c]: { ...s[c], [f.id]: e.target.value } }))} className={NUM_SM} /><div className="text-[10px] text-slate-400">besoin {need(f, c)}</div></>),
-            fmt(tot[c]), <span className={`font-bold ${rest === 0 ? 'text-emerald-700' : 'text-red-600'}`}>{rest}</span>];
-        })} />
-      <Foot><Btn k="pri" on={submit}>Valider l'affectation</Btn></Foot>
-    </>
-  );
-}
-const openAssign = () => openModal(`Affectation des récupérations aux dotations du ${TOMORROW}`, 'Répartition proposée automatiquement, modifiable. Chaque article récupéré doit être affecté en totalité, sans dépasser le besoin du vol.', () => <AssignForm />);
 
 // ----- v5.3 — Articles récupérables & contrôles par article -----
 function setRecup(code, on) { const a = A(code); a.recup = on; a.history.unshift(`${TODAY} — ${on ? 'Ajouté à' : 'Retiré de'} la liste des articles récupérables par ${me()}`); refresh(); toast(`${a.name} ${on ? 'ajouté à' : 'retiré de'} la liste des articles récupérables.`); }

@@ -7,7 +7,9 @@ import { TOMORROW, TODAY } from './data/db';
 export const state = {
   sealStatus: 'Conforme — contrôlé à 06:30', tab: {}, role: 'magasinier', escale: 'NOS', view: 'dashboard',
   offline: false, tablet: false, stockStore: 'M1', stockQ: '', partType: 'Tous', volTab: 'programme',
-  volDate: TOMORROW, estDate: TOMORROW, recDate: TODAY, recFlight: '', mvtQ: '', recQ: '', roulQ: '', ucRef: 'UC-B1', seal: '#PL-8842',
+  volDate: TOMORROW, estDate: TOMORROW, recDate: TODAY, recFlight: '', mvtQ: '', recQ: '', roulQ: '',
+  // v5.6 : heure simulée (dotations H-2, départs) et accusés de réception du prévisionnel J-1
+  clock: '14:30', j1Date: '', j1Ack: { [TODAY]: { by: 'Agent ESD (Prestataire)', at: '02/12/2026 18:40' } }, ucRef: 'UC-B1', seal: '#PL-8842',
   sealShown: '#PL-8842', sealAlert: false, offerDraft: null, offerEdit: null,
   // interface
   modal: null, toastMsg: null, sidebarOpen: false, ucOpen: false, sealOpen: false

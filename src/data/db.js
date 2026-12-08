@@ -237,8 +237,8 @@ RECOVERIES.unshift(
   { id: 'RCP-2026-0299', site: 'DIE', date: '02/12/2026', flight: 'MD325', flightId: 'MD325-0212', route: 'DIE → TNR', motif: 'Panne appareil', store: 'DIE', by: 'Ravelo S. (Intervenant récupération — PAB)', createdBy: 'Ravelo S. (Intervenant récupération — PAB) @DIE', status: 'Décidée', lines: [{ code: 'ART-039', rec: 20, ok: 20, bad: 0, dlc: '2026-12-10', dec: { kind: 'Maintenir en stock', detail: 'état normal, sortie selon la péremption (FEFO)', by: 'Raharison L. (Resp. des dotations — PAB)' } }] });
 { const art = c => ARTICLES.find(x => x.code === c);
   // FICTIF : lots des escales (n° de lot venant des envois du M1, date de péremption)
-  const NEAR = { 'TMM|ART-022': '2027-01-18', 'NOS|ART-039': '2026-12-10', 'SMS|ART-039': '2026-12-12', 'MJN|ART-030': '2027-01-20' };
-  ARTICLES.forEach(a => { a.elots = {}; ESCALES.forEach(e => { const q = a.stocks[e] || 0; if (!q) return;
+  const NEAR = { 'PREST_ESD|ART-022': '2027-01-18', 'PREST_ESD|ART-030': '2027-01-20', 'TMM|ART-022': '2027-01-18', 'NOS|ART-039': '2026-12-10', 'SMS|ART-039': '2026-12-12', 'MJN|ART-030': '2027-01-20' };
+  ARTICLES.forEach(a => { a.elots = {}; [...ESCALES, 'PREST_ESD'].forEach(e => { const q = a.reuse && e === 'PREST_ESD' ? 0 : a.stocks[e] || 0; if (!q) return;
     const last = a.lots[a.lots.length - 1] || {}, first = a.lots[0] || {}, near = NEAR[`${e}|${a.code}`], q1 = near && first.lot !== last.lot ? Math.ceil(q * 0.4) : 0;
     a.elots[e] = [...(q1 ? [{ lot: first.lot || 'LOT-ANC', arrival: '05/11/2026', expiry: near, qty: q1 }] : []), { lot: last.lot || 'LOT-REF', arrival: '25/11/2026', expiry: a.perishable ? ((!q1 && near) || last.expiry || '') : '', qty: q - q1 }]; }); });
   ARTICLES.forEach(a => { a.lastIn = {}; ESCALES.forEach(e => { if (a.stocks[e]) a.lastIn[e] = { price: a.pricePrev, date: '25/11/2026' }; }); });

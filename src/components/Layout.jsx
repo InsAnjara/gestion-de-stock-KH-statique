@@ -37,7 +37,7 @@ export function Header() {
             <div className="leading-tight">
               <div className="flex items-center gap-1.5">
                 <span className="font-semibold text-sm text-slate-900">Commissariat &amp; Stock</span>
-                <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">React v5.4</span>
+                <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">React v5.6</span>
               </div>
               <p className="text-[11px] text-slate-500 hidden sm:block">Frappe UI • Prestations à Bord</p>
             </div>
@@ -63,7 +63,7 @@ export function Header() {
             className="touch-target flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100">
             <span className={state.offline ? 'w-2 h-2 rounded-full bg-amber-500 animate-pulse' : 'w-2 h-2 rounded-full bg-emerald-500'} />
             <span className="hidden sm:inline">{state.offline ? 'Hors ligne (pièces n°)' : 'En ligne • TNR'}</span>
-            <span className="font-mono text-[11px] opacity-80">14:30</span>
+            <span className="font-mono text-[11px] opacity-80">{state.clock || '14:30'}</span>
           </button>
           <button type="button" onClick={() => { state.tablet = !state.tablet; toast(state.tablet ? 'Mode tablette (zones tactiles élargies).' : 'Mode bureau.'); }}
             className="touch-target flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-100 text-slate-700 border border-slate-200 hover:bg-slate-200">

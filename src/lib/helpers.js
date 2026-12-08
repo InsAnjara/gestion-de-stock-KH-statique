@@ -65,7 +65,8 @@ export const recovOf = (a, s) => (a.recov || {})[s] || 0;
 export const FREEZE = { id: null };
 export const m1Frozen = (store = 'M1') => store === 'M1' && !!FREEZE.id;
 export const frozenMsg = () => `Magasin central gelé : inventaire annuel ${FREEZE.id} en phase 3 (comptage du service financier). Aucune entrée ni sortie M1, même urgente.`;
-export const addStock = (a, s, q, lot) => { a.stocks[s] = (a.stocks[s] || 0) + q; if (q && ESCALES.includes(s)) escLotMove(a, s, q, lot); };
+export const LOT_STORE = s => ESCALES.includes(s) || s === 'PREST_ESD';
+export const addStock = (a, s, q, lot) => { a.stocks[s] = (a.stocks[s] || 0) + q; if (q && LOT_STORE(s)) escLotMove(a, s, q, lot); };
 // Lots en escale : entrée avec le lot de l'envoi (ou de la récupération) ; sortie : récupérés d'abord, puis péremption la plus proche
 function escLotMove(a, s, q, lot) {
   a.elots = a.elots || {}; const L = a.elots[s] = a.elots[s] || [];
@@ -207,7 +208,7 @@ export function dotationLegs(f) {
   return rotLegs(f).map(l => ({ f: l, persons: personsFor(l), lines: Object.entries(legRatios(cv, l)).filter(([, r]) => r > 0).map(([code, r]) => ({ code, qty: Math.ceil(personsFor(l) * r) })) }));
 }
 export function dotationFor(f) {
-  if (!f.load) return [];
+  if (!f.load || f.cancelled) return [];
   const m = {}, std = stdFor(f);
   (std ? std.lines : []).forEach(l => m[l.code] = (m[l.code] || 0) + l.qty);
   dotationLegs(f).forEach(L => L.lines.forEach(l => m[l.code] = (m[l.code] || 0) + l.qty));
@@ -219,12 +220,12 @@ export const used = (dates, code) => sum(FLIGHTS.filter(f => dates.includes(f.da
 export const allow = (dates, code) => sum(dates, d => URG_ALLOW[d + '|' + code]);
 FLIGHTS.forEach(f => { if (f.load && parseFr(f.date) <= parseFr(TODAY)) f.prepared = dotationFor(f); });
 // FICTIF : chariots à bord des rotations du jour pas encore revenues (références visibles à la récupération)
-FLIGHTS.filter(f => f.date === TODAY && f.load && !RECOVERIES.some(r => r.flightId === rotLegs(f).slice(-1)[0].id)).forEach(f => { const q = qtyIn(dotationFor(f), 'ART-088');
+FLIGHTS.filter(f => f.date === TODAY && f.load && f.dep <= '14:30' && !RECOVERIES.some(r => r.flightId === rotLegs(f).slice(-1)[0].id)).forEach(f => { const q = qtyIn(dotationFor(f), 'ART-088');
   ROULANT.filter(u => u.store === 'PREST_ROUL' && u.state === 'Utilisable' && !u.flight).slice(0, q).forEach(u => { u.flight = f.id; u.uses++; u.hist.unshift({ d: `${TODAY} ${f.dep}`, t: `Chargé à bord ${f.num} (${rotRoute(f)})`, by: 'Agent ESD (Prestataire)' }); }); f.roulRefs = ROULANT.filter(u => u.flight === f.id).map(u => u.ref); });
 export const myFlight = f => isTNR() ? f.fromTNR : f.route.includes(state.escale); // une escale ne voit que ses vols
 export const flightLabel = f => `${f.num} ${f.route} (${f.date.slice(0, 5)} ${f.dep})`;
 export const mySite = () => state.role === 'pab_recup' ? 'TNR' : state.escale;
-export const isPast = f => parseFr(f.date) < parseFr(TODAY) || (f.date === TODAY && f.dep <= '14:30');
+export const isPast = f => parseFr(f.date) < parseFr(TODAY) || (f.date === TODAY && f.dep <= (state.clock || '14:30'));
 
 // ----- Tableaux de bord -----
 export const storeValue = k => sum(ARTICLES, a => (a.stocks[k] || 0) * a.pricePrev);
