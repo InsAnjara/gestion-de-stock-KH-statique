@@ -3,7 +3,8 @@ import { useState } from 'react';
 import { state, openModal, toast, done, tabOf, refresh } from '../store';
 import { TODAY, ARTICLES, FLIGHTS, NOTIFS, CAPA, TYPES_VOL, SERVICES, TRANCHES, trancheOf, ETAPES, DOT_STD, CONSO_V, consoAt } from '../data/db';
 import { A, fmt, me, can, now, parseFr } from '../lib/helpers';
-import { downloadSheet, readSheet } from '../lib/files';
+import { downloadCsv, downloadSheet, readSheet } from '../lib/files';
+import { HBarChart, LegendItem } from '../components/charts';
 import { PageHead, Card, Table, Btn, Mini, Mono, ArtLabel, LinesTxt, VTabs, Tabs, Field, Input, Select, Foot, H3, Box, Note, LineEditor, useLines, useForm, ART_QTY } from '../components/ui';
 
 const ratioTxt = (c, r) => r >= 1 || !r ? `${+r.toFixed(2)} par personne` : `1 ${A(c).unit} pour ${Math.round(1 / r)} pers.`;
@@ -204,28 +205,113 @@ const openStdForm = () => openModal('Nouvelle version de dotation standard (mat�
 
 // Estimation tactique : consommation observée sur les mois précédents (FICTIF), proposée comme nouvelle version
 const obsRatio = (sv, c, m) => { const r = (consoAt(TODAY).conso[sv] || {})[c] || 0, h = [...(sv + c)].reduce((t, ch) => t + ch.charCodeAt(0), 0); return r * (0.74 + ((h + m * 7) % 27) / 100); };
+// v5.7 — filtre et tri sur chaque colonne + histogramme construit à partir des lignes filtrées
+const ET_NUM0 = () => ({ op: '', a: '', b: '' });
+const etF = () => state.etF || (state.etF = { sv: '', art: '', par: ET_NUM0(), obs: ET_NUM0(), ec: ET_NUM0(), prop: '', sort: '', dir: 1 });
+function etAllRows() {
+  const m = state.estMonths || 6, cv = consoAt(TODAY), chk = state.etChk || (state.etChk = {});
+  return SERVICES.flatMap(sv => CONSO_CODES().filter(c => (cv.conso[sv] || {})[c]).map(c => {
+    const r = +cv.conso[sv][c].toFixed(3), o = +obsRatio(sv, c, m).toFixed(3), d = Math.round((o - r) / r * 100), k = `${sv}|${c}`;
+    return { k, sv, c, name: A(c).name, r, o, d, chk: k in chk ? chk[k] : d < -10 };
+  }));
+}
+// filtre numérique : '' (tous), eq, ge, le, bt (entre), neg, pos
+function etNumOk(v, f) {
+  const a = parseFloat(String(f.a).replace(',', '.')), b = parseFloat(String(f.b).replace(',', '.'));
+  switch (f.op) {
+    case 'eq': return isNaN(a) || Math.abs(v - a) < 1e-9;
+    case 'ge': return isNaN(a) || v >= a;
+    case 'le': return isNaN(a) || v <= a;
+    case 'bt': return (isNaN(a) || v >= (isNaN(b) ? a : Math.min(a, b))) && (isNaN(b) || v <= (isNaN(a) ? b : Math.max(a, b)));
+    case 'neg': return v < 0;
+    case 'pos': return v > 0;
+    default: return true;
+  }
+}
+function etRows() {
+  const f = etF(), q = f.art.trim().toLowerCase();
+  const rows = etAllRows().filter(x => (!f.sv || x.sv === f.sv)
+    && (!q || x.c.toLowerCase().includes(q) || x.name.toLowerCase().includes(q))
+    && etNumOk(x.r, f.par) && etNumOk(x.o, f.obs) && etNumOk(x.d, f.ec)
+    && (!f.prop || (f.prop === 'oui') === x.chk));
+  const key = { sv: x => x.sv, art: x => x.name, par: x => x.r, obs: x => x.o, ec: x => x.d, prop: x => x.chk ? 1 : 0 }[f.sort];
+  if (key) rows.sort((x, y) => { const a = key(x), b = key(y); return (typeof a === 'string' ? a.localeCompare(b, 'fr') : a - b) * f.dir; });
+  return rows;
+}
+function etSort(col) { const f = etF(); if (f.sort !== col) { f.sort = col; f.dir = 1; } else if (f.dir === 1) f.dir = -1; else f.sort = ''; refresh(); }
+function etSet(path, v) { const f = etF(), p = path.split('.'); if (p.length > 1) f[p[0]][p[1]] = v; else f[p[0]] = v; refresh(); }
+const ecCls = d => d < -10 ? 'text-amber-700' : d > 10 ? 'text-red-700' : '';
 function EstimTactique({ ed }) {
-  const m = state.estMonths || 6, cv = consoAt(TODAY);
-  const rows = SERVICES.flatMap(sv => CONSO_CODES().filter(c => (cv.conso[sv] || {})[c]).map(c => { const r = cv.conso[sv][c], o = obsRatio(sv, c, m); return { sv, c, r, o, d: (o - r) / r * 100 }; }));
-  const [chk, setChk] = useState(() => Object.fromEntries(rows.map(x => [`${x.sv}|${x.c}`, x.d < -10])));
+  const m = state.estMonths || 6, f = etF(), rows = etRows(), all = etAllRows(), nChk = all.filter(x => x.chk).length;
+  const F = 'frappe-input px-1.5 py-1 text-[11px] font-normal normal-case';
+  const numOps = ec => [['', 'Tous'], ['eq', '='], ['ge', '≥'], ['le', '≤'], ['bt', 'Entre'], ...(ec ? [['neg', 'Négatif'], ['pos', 'Positif']] : [])];
+  const numF = (k, ec) => { const x = f[k];
+    return (
+      <div className="flex flex-col gap-1 items-end">
+        <Select value={x.op} onChange={v => etSet(`${k}.op`, v)} opts={numOps(ec)} className={`${F} w-24`} />
+        {['eq', 'ge', 'le', 'bt'].includes(x.op) && <div className="flex gap-1">
+          <input type="number" step="any" value={x.a} placeholder={x.op === 'bt' ? 'min' : 'valeur'} onChange={e => etSet(`${k}.a`, e.target.value)} className={`${F} w-16 text-right`} />
+          {x.op === 'bt' && <input type="number" step="any" value={x.b} placeholder="max" onChange={e => etSet(`${k}.b`, e.target.value)} className={`${F} w-16 text-right`} />}
+        </div>}
+      </div>
+    ); };
+  const head = (k, label, right) => (
+    <th key={k} className={`p-2.5 whitespace-nowrap ${right ? 'text-right' : ''}`}>
+      <button type="button" onClick={() => etSort(k)} className="uppercase font-semibold hover:text-slate-900" title="Trier (croissant, décroissant, sans tri)">{label} <span className={f.sort === k ? 'text-slate-900' : 'text-slate-300'}>{f.sort === k ? (f.dir === 1 ? '▲' : '▼') : '↕'}</span></button>
+    </th>
+  );
+  const filt = [
+    <Select value={f.sv} onChange={v => etSet('sv', v)} opts={[['', 'Toutes'], ...SERVICES]} className={`${F} w-full`} />,
+    <input type="search" value={f.art} placeholder="Nom ou n° d'article" onChange={e => etSet('art', e.target.value)} className={`${F} w-full min-w-[160px]`} />,
+    numF('par'), numF('obs'), numF('ec', true),
+    ed ? <Select value={f.prop} onChange={v => etSet('prop', v)} opts={[['', 'Toutes'], ['oui', 'Retenues'], ['non', 'Non retenues']]} className={`${F} w-full`} /> : ''];
+  const exp = () => downloadCsv('estimation_tactique.csv', [['Tranche', 'Article', 'Paramètre actuel', 'Consommé observé / pers.', 'Écart %', 'Proposition'], ...rows.map(x => [x.sv, `${x.c} — ${x.name}`, x.r, x.o, x.d, x.chk ? 'Retenue' : ''])]);
   const apply = () => {
-    const base = JSON.parse(JSON.stringify(cv.conso)), sel = rows.filter(x => chk[`${x.sv}|${x.c}`]);
+    const base = JSON.parse(JSON.stringify(consoAt(TODAY).conso)), sel = all.filter(x => x.chk);
     if (!sel.length) return toast('Cochez au moins une proposition.');
-    sel.forEach(x => base[x.sv][x.c] = +x.o.toFixed(3));
+    sel.forEach(x => base[x.sv][x.c] = x.o);
     openConsoForm(base);
   };
   return (
     <>
       <div className="frappe-card p-3 flex flex-wrap items-center gap-3 text-xs"><span className="font-semibold">Période analysée :</span>
         <Tabs items={[['3', '3 derniers mois'], ['6', '6 derniers mois (défaut)'], ['12', '12 derniers mois']]} active={String(m)} onPick={k => { state.estMonths = +k; refresh(); }} />
-        <span className="text-slate-500">{fmt(m * 30 * 11)} étapes analysées (fictif)</span></div>
-      <Table heads={['Tranche', 'Article', '>Paramètre actuel', '>Consommé observé / pers.', '>Écart', 'Proposition']} rows={rows.map(x => {
-        const k = `${x.sv}|${x.c}`;
-        return [x.sv, <ArtLabel code={x.c} />, +x.r.toFixed(3), +x.o.toFixed(3), <span className={`font-bold ${x.d < -10 ? 'text-amber-700' : 'text-slate-700'}`}>{x.d.toFixed(0)} %</span>,
-          ed ? <label className="flex items-center gap-1.5"><input type="checkbox" checked={!!chk[k]} onChange={e => setChk(s => ({ ...s, [k]: e.target.checked }))} /> retenir {+x.o.toFixed(3)}</label> : '—'];
-      })} />
-      {ed && <div className="flex justify-end"><Btn k="pri" on={apply}>Créer une nouvelle version avec les propositions retenues</Btn></div>}
-      <Note>La consommation observée compare, par tranche et par article, ce qui a été chargé et ce qui est revenu en récupération (données fictives). Les propositions retenues pré-remplissent une nouvelle version dont vous fixez la date de validité.</Note>
+        <span className="text-slate-500">{fmt(m * 30 * 11)} étapes analysées (fictif)</span>
+        <span className="ml-auto"><Btn on={() => { state.etShowChart = !state.etShowChart; refresh(); }}>{state.etShowChart ? 'Masquer le graphe' : 'Afficher le graphe'}</Btn></span>
+      </div>
+      {state.etShowChart && <Card title="Histogramme — consommation observée par personne servie (lignes filtrées du tableau)">
+        {rows.length ? <HBarChart label="Consommation observée par personne servie, par article et par tranche"
+          rows={rows.map(x => ({ name: `${x.name} · ${x.sv}`, value: x.o, text: `${x.o} (${x.d > 0 ? '+' : ''}${x.d} %)`, textCls: ecCls(x.d), color: x.d < -10 ? '#D97706' : x.d > 10 ? '#DC2626' : '#0F172A', marks: [{ v: x.r, color: '#2563EB', title: `Paramètre actuel : ${x.r} par personne` }] }))}
+          legend={<><LegendItem color="#0F172A" text="Consommé observé / pers." bar /><LegendItem color="#D97706" text="Sous-consommé (écart < −10 %)" bar /><LegendItem color="#DC2626" text="Sur-consommé (écart > +10 %)" bar /><LegendItem color="#2563EB" text="Paramètre actuel" /></>} />
+          : <p className="text-slate-400 text-center p-4">Aucune ligne à représenter.</p>}
+        <Note>Une barre par ligne du tableau, dans l'ordre du tri. Le trait bleu marque le paramètre actuel. Le graphe suit les filtres.</Note>
+      </Card>}
+      <div className="tbl-wrap border border-slate-200 rounded-lg overflow-hidden bg-white">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-2 py-1 bg-slate-50/70 border-b border-slate-200 text-[10px]">
+          <span className="font-semibold text-slate-500">{rows.length} / {all.length} lignes</span>
+          <span className="flex gap-3"><button type="button" onClick={() => { state.etF = null; refresh(); }} className="font-semibold text-slate-500 hover:text-slate-900">Réinitialiser les filtres et le tri</button><button type="button" onClick={exp} className="font-semibold text-slate-500 hover:text-slate-900">⤓ Exporter</button></span>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-slate-50 border-b border-slate-200 text-[10px] uppercase text-slate-500">
+              <tr>{head('sv', 'Tranche')}{head('art', 'Article')}{head('par', 'Paramètre actuel', 1)}{head('obs', 'Consommé observé / pers.', 1)}{head('ec', 'Écart', 1)}{head('prop', 'Proposition')}</tr>
+              <tr className="bg-white border-t border-slate-200 align-top">{filt.map((x, i) => <th key={i} className={`p-1.5 ${[2, 3, 4].includes(i) ? 'text-right' : ''}`}>{x}</th>)}</tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {rows.length ? rows.map(x => (
+                <tr key={x.k}>
+                  <td className="p-2.5 align-top">{x.sv}</td><td className="p-2.5 align-top"><ArtLabel code={x.c} /></td>
+                  <td className="p-2.5 align-top text-right font-mono">{x.r}</td><td className="p-2.5 align-top text-right font-mono">{x.o}</td>
+                  <td className="p-2.5 align-top text-right font-mono"><span className={`font-bold ${ecCls(x.d) || 'text-slate-700'}`}>{x.d} %</span></td>
+                  <td className="p-2.5 align-top">{ed ? <label className="flex items-center gap-1.5"><input type="checkbox" checked={x.chk} onChange={e => { state.etChk[x.k] = e.target.checked; refresh(); }} /> retenir {x.o}</label> : '—'}</td>
+                </tr>
+              )) : <tr><td colSpan={6} className="p-4 text-center text-slate-400">Aucune ligne ne correspond aux filtres.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      {ed && <div className="flex justify-end"><Btn k="pri" on={apply}>Créer une nouvelle version avec les {nChk} propositions retenues</Btn></div>}
+      <Note>La consommation observée compare, par tranche et par article, ce qui a été chargé et ce qui est revenu en récupération (données fictives). Cliquez sur un titre de colonne pour trier. Les propositions retenues pré-remplissent une nouvelle version dont vous fixez la date de validité ; une ligne cochée reste retenue même si un filtre la masque.</Note>
     </>
   );
 }

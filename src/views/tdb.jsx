@@ -28,7 +28,7 @@ export function Tdb() {
   return (
     <>
       <PageHead crumb="Stock › Espace de travail du responsable (Workspace)" title="Tableaux de bord du responsable du magasin central" sub="Quatre niveaux : opérationnel (en direct), tactique (chaque semaine), analytique (chaque mois, sur l'historique), stratégique (trimestre et année)." />
-      <VTabs v="tdb" cur={t} items={[['ope', 'Opérationnel — situation du jour'], ['tac', 'Tactique — santé & service'], ['ana', 'Analytique — flux & pertes'], ['str', 'Stratégique — coût du stock']]} />
+      <VTabs v="tdb" cur={t} items={[['ope', 'Opérationnel — situation du jour'], ['tac', 'Tactique — santé du stock'], ['ana', 'Analytique — flux & pertes'], ['str', 'Stratégique — coût du stock']]} />
       <Body />
     </>
   );
@@ -167,7 +167,6 @@ function openStoreDetail(k) {
 }
 
 // ---- 2. Tactique ----
-const TRANSIT_MAX_DAYS = 3; // seuil provisoire : un transit plus ancien est « à vérifier »
 const MiniStat = ({ k, v, x, color = 'text-slate-900' }) => (
   <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200"><div className="text-[10px] uppercase text-slate-500">{k}</div><div className={`text-lg font-bold ${color}`}>{v}</div>{x !== undefined && <div className="text-[11px] text-slate-500">{x}</div>}</div>
 );
@@ -179,38 +178,21 @@ function TdbTac() {
   const lots = inS('M1') ? ARTICLES.filter(a => !a.reuse).flatMap(a => a.lots.filter(l => l.expiry && l.qty > 0 && l.expiry <= ISO_3M).map(l => ({ a, l }))).sort((x, y) => x.l.expiry.localeCompare(y.l.expiry)) : [];
   // situation après inventaire
   const invL = INVENTAIRES.filter(v => v.status === 'Validé' && inS(v.store)).flatMap(v => v.lines.map(l => ({ v, l })));
-  // service au réseau
-  const envs = ENVOIS.filter(e => e.status !== 'Brouillon' && inS(e.dest));
-  const recvd = envs.filter(e => e.receivedAt), full = recvd.filter(e => e.lines.every(l => (l.received || 0) === l.qty));
-  const srcDate = e => { const d = [...DEM_ESC, ...REQ_PREST].find(x => x.id === e.src); return d ? parseDT(d.date) : parseDT(e.date); };
-  const delay = recvd.length ? sum(recvd, e => (parseDT(e.receivedAt) - srcDate(e)) / 3600000) / recvd.length : 0;
-  const nowD = parseDT(TODAY + ' 14:30'), oldTransit = envs.filter(e => ['En transit', 'Partiellement reçu'].includes(e.status) && (nowD - parseDT(e.receivedAt || e.date)) / 86400000 > TRANSIT_MAX_DAYS);
-  const urg = URGENTS.filter(u => inS(u.escale === 'TNR' ? 'PREST_ESD' : u.escale)), byEsc = {};
-  urg.forEach(u => { const k = `${u.escale}|${u.motif}`; byEsc[k] = (byEsc[k] || 0) + 1; });
   return (
     <>
       <div className="frappe-card p-3 max-w-md text-xs"><Field label="Magasin"><StoreSel value={f} onChange={v => { state.tdbStore = v; refresh(); }} all="Tous les magasins" /></Field></div>
-      <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 items-start">
         <Card title="Matériel roulant & linge">
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">{[['Utilisable', 'text-emerald-700'], ['À bord', 'text-blue-700'], ['En maintenance', 'text-amber-700'], ['En réparation', 'text-amber-700'], ['Manquant', 'text-red-700']].map(([x, c]) => <MiniStat key={x} k={x} v={cnt(x)} color={c} />)}</div>
           <Table heads={['Chariot le plus utilisé', 'Emplacement', '>Utilisations', '>Réparations', 'État']} empty="Aucun chariot dans ce magasin."
             rows={[...eq].sort((x, y) => y.uses - x.uses).slice(0, 3).map(u => ({ on: () => openUnit(u.ref), c: [<><Mono>{u.ref}</Mono> {A(u.code).name}</>, realStore(u.store) ? STORE(u.store).short : u.store, fmt(u.uses), fmt(u.repairs), <UnitPill u={u} />] }))} />
           <div className="text-slate-600">Linge du mois : {fmt(sum(LINGE_VOLS, x => x.out))} embarqués, {fmt(sum(LINGE_VOLS, x => x.back))} revenus, <strong className="text-red-600">{fmt(sum(LINGE_VOLS, x => x.out - x.back))} à expliquer</strong>.</div>
         </Card>
-        <Card title="Service au réseau (escales & prestataire)">
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-            <MiniStat k="Demandes servies en totalité" v={recvd.length ? Math.round(full.length / recvd.length * 100) + ' %' : '—'} x={`${full.length} / ${recvd.length} envois reçus`} />
-            <MiniStat k="Délai moyen demande → réception" v={recvd.length ? (delay / 24).toFixed(1) + ' j' : '—'} x={`${Math.round(delay)} h`} />
-            <MiniStat k={`Transit à vérifier > ${TRANSIT_MAX_DAYS} j`} v={oldTransit.length} x="envoi(s)" />
-            <MiniStat k="Compléments urgents" v={urg.length} x="cette semaine" />
-          </div>
-          <Table heads={['Escale', 'Motif', '>Compléments urgents']} empty="Aucun complément urgent." rows={Object.entries(byEsc).sort((x, y) => y[1] - x[1]).map(([k, n]) => { const [e, m] = k.split('|'); return [e, m, n]; })} />
+        <Card title="Péremption des consommables (< 3 mois)">
+          <Table heads={['Lot', 'Article', 'Magasin', 'Péremption', '>Quantité', '>Valeur (MGA)', '']} empty={f === 'ALL' || f === 'M1' ? 'Aucun lot à moins de 3 mois.' : 'Les lots et dates de péremption sont suivis au magasin central.'}
+            rows={lots.map(({ a, l }) => [<Mono>{l.lot}</Mono>, a.name, 'M1', <span className={l.expiry < '2026-12-17' ? 'text-red-600 font-bold' : ''}>{frDate(l.expiry)}</span>, `${fmt(l.qty)} ${a.unit}`, fmt(l.qty * a.pricePrev), isMag() ? <Mini on={() => openIsolateForm(a.code, l.lot)}>Isoler</Mini> : ''])} />
         </Card>
       </div>
-      <Card title="Péremption des consommables (< 3 mois)">
-        <Table heads={['Lot', 'Article', 'Magasin', 'Péremption', '>Quantité', '>Valeur (MGA)', '']} empty={f === 'ALL' || f === 'M1' ? 'Aucun lot à moins de 3 mois.' : 'Les lots et dates de péremption sont suivis au magasin central.'}
-          rows={lots.map(({ a, l }) => [<Mono>{l.lot}</Mono>, a.name, 'M1', <span className={l.expiry < '2026-12-17' ? 'text-red-600 font-bold' : ''}>{frDate(l.expiry)}</span>, `${fmt(l.qty)} ${a.unit}`, fmt(l.qty * a.pricePrev), isMag() ? <Mini on={() => openIsolateForm(a.code, l.lot)}>Isoler</Mini> : ''])} />
-      </Card>
       <Card title="Situation par article après chaque inventaire" extra={<Mini on={exportTdbInv}>Exporter</Mini>}>
         <Table heads={['Comptage', 'Date', 'Magasin', 'Article', '>Théorique', '>Compté', '>Écart', '>Écart (MGA)', 'Résolution']} empty="Aucun comptage validé."
           rows={invL.map(({ v, l }) => { const d = l.counted - l.theo; return { on: () => openInventory(v.id), c: [<Mono>{v.id}</Mono>, v.date, STORE(v.store).short, A(l.code).name, fmt(l.theo), fmt(l.counted), <span className={`font-bold ${d ? 'text-red-600' : 'text-emerald-700'}`}>{d}</span>, fmt(d * A(l.code).pricePrev), d ? <Pill>{l.res || 'Écart à traiter'}</Pill> : <Pill>Conforme</Pill>] }; })} />

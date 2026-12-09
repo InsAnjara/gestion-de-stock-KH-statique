@@ -96,3 +96,25 @@ export function GroupBarChart({ labels, a, b, na, nb, label, h = 190, W = 680 })
     </>
   );
 }
+
+// Barres horizontales (une ligne par élément) avec repères verticaux (marks)
+export function HBarChart({ rows, label, legend }) {
+  const max = Math.max(1, ...rows.flatMap(r => [r.value, ...(r.marks || []).map(m => m.v)])) * 1.08;
+  return (
+    <>
+      <div className="space-y-1.5" role="img" aria-label={label}>
+        {rows.map((r, i) => (
+          <div key={i} className="grid grid-cols-12 gap-2 items-center text-[11px]">
+            <div className="col-span-4 truncate text-slate-700" title={r.name}>{r.name}</div>
+            <div className="col-span-6 relative h-4 bg-slate-100 rounded">
+              <div className="absolute inset-y-0 left-0 rounded" style={{ width: `${Math.min(100, r.value / max * 100)}%`, background: r.color || '#0F172A' }} />
+              {(r.marks || []).map((m, k) => <div key={k} className="absolute w-0.5" style={{ top: -3, bottom: -3, left: `${m.v / max * 100}%`, background: m.color }} title={m.title} />)}
+            </div>
+            <div className={`col-span-2 text-right font-mono ${r.textCls || ''}`}>{r.text ?? fmt(r.value)}</div>
+          </div>
+        ))}
+      </div>
+      {legend && <div className="flex flex-wrap gap-3 text-[11px] text-slate-600 pt-1">{legend}</div>}
+    </>
+  );
+}
