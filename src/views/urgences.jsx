@@ -2,7 +2,8 @@
 import { useState } from 'react';
 import { state, openModal, toast, done, tabOf } from '../store';
 import { TODAY, TOMORROW, ESCALES, FLIGHTS, ARTICLES, NOTIFS, URGENTS, URG_ALLOW, ENVOIS, SORTIES, FL, orig, rotLegs, rotRoute } from '../data/db';
-import { A, STORE, fmt, sum, avail, me, meName, can, now, newId, takeStock, logMove, firstLot, m1Frozen, frozenMsg, flightLabel, isPast } from '../lib/helpers';
+import { A, STORE, fmt, sum, avail, me, meName, can, now, newId, logMove, m1Frozen, frozenMsg, flightLabel, isPast, laPropose, takeFromLot, lotExpiryAt, frDate } from '../lib/helpers';
+import { LotTable, LotTot, lotPicks, pickedQty } from '../components/lots';
 import { downloadCsv } from '../lib/files';
 import { PageHead, Table, Btn, Mini, Pill, Mono, ArtLabel, LinesTxt, KV, VTabs, Field, Input, Select, Foot, Actions, H3, Box, LineEditor, useLines, useForm, ART_QTY } from '../components/ui';
 import { SortieTable } from './sorties';
@@ -77,13 +78,19 @@ function proposeSplit(f, l, srcs) {
 }
 function UrgentDecision({ id }) {
   const u = URGENTS.find(x => x.id === id), f = FL(u.flightId), srcs = urgSources(f);
-  const [split, setSplit] = useState(() => u.lines.map(l => { const p = proposeSplit(f, l, srcs); return Object.fromEntries(srcs.map(k => [k, String(p[k] || 0)])); }));
+  // par ligne et par source : { clé de lot: quantité prise }
+  const [split, setSplit] = useState(() => u.lines.map(l => { const p = proposeSplit(f, l, srcs); return Object.fromEntries(srcs.map(k => [k, laPropose(A(l.code), k, p[k] || 0)])); }));
   const [v, bind] = useForm({ hors: 'Non', accord: '' });
   const setS = (i, k, x) => setSplit(s => s.map((r, j) => j === i ? { ...r, [k]: x } : r));
   const decide = ok => {
     if (!ok) { u.status = 'Refusée'; u.validatedBy = me(); NOTIFS.unshift({ to: u.escale, date: now(), text: `Complément urgent ${u.id} refusé.` }); return done(`${u.id} refusé.`); }
     if (v.hors === 'Oui' && !v.accord.trim()) return toast("Ouverture hors horaires : l'accord préalable du responsable des prestations à bord est requis.");
-    const sp = u.lines.map((l, i) => ({ l, src: Object.fromEntries(srcs.map(k => [k, ESCALES.includes(k) && !escAllowed(f, l) ? 0 : +split[i][k] || 0])) }));
+    const sp = [];
+    for (const [i, l] of u.lines.entries()) {
+      const picks = [];
+      for (const k of srcs) { if (ESCALES.includes(k) && !escAllowed(f, l)) continue; const r = lotPicks(l.code, k, split[i][k]); if (r.err) return toast(r.err); picks.push(...r.picks); }
+      sp.push({ l, picks, src: Object.fromEntries(srcs.map(k => [k, sum(picks.filter(p => p.src === k), p => p.qty)])) });
+    }
     for (const { l, src } of sp) {
       const a = A(l.code), tot = sum(Object.values(src), q => q);
       if (tot !== l.qty) return toast(`${a.name} : la somme des sources (${tot}) doit égaler la quantité demandée (${l.qty}).`);
@@ -92,23 +99,23 @@ function UrgentDecision({ id }) {
     }
     u.validatedBy = me(); u.hors = v.hors === 'Oui' ? `Oui — accord ${v.accord}` : 'Non';
     const tnr = orig(f) === 'TNR';
-    sp.forEach(({ l, src }) => { l.src = src; const k = `${u.date}|${l.code}`; if (tnr) URG_ALLOW[k] = (URG_ALLOW[k] || 0) + src.M1 + src.PREST_ESD; });
+    sp.forEach(({ l, src, picks }) => { l.src = src; l.lots = picks.map(p => ({ src: p.src, lot: p.lot, rec: p.rec, qty: p.qty })); const k = `${u.date}|${l.code}`; if (tnr) URG_ALLOW[k] = (URG_ALLOW[k] || 0) + src.M1 + src.PREST_ESD; });
     // vol au départ de TNR : la part ESD est chargée par le prestataire, la part M1 est transférée à l'ESD
     // vol au départ d'une escale : les parts M1 et ESD partent ensemble vers l'escale par le premier vol disponible
-    const m1 = [...sp.filter(x => x.src.M1).map(x => ({ code: x.l.code, qty: x.src.M1, lot: firstLot(x.l.code), from: 'M1' })), ...(tnr ? [] : sp.filter(x => x.src.PREST_ESD).map(x => ({ code: x.l.code, qty: x.src.PREST_ESD, lot: '', from: 'PREST_ESD' })))];
+    const m1 = sp.flatMap(x => x.picks.filter(p => p.src === 'M1' || (!tnr && p.src === 'PREST_ESD')).map(p => ({ code: x.l.code, qty: p.qty, lot: p.lot, exp: lotExpiryAt(x.l.code, p.src, p.lot), ...(p.rec ? { rec: true } : {}), from: p.src })));
     let msg = `${u.id} validé.`;
     if (m1.length) {
       const env = { id: newId('ENV'), kind: tnr ? 'PREST' : 'ESCALE', dest: tnr ? 'PREST_ESD' : orig(f), src: u.id, parent: '', date: now(), status: 'En transit', motif: `Complément urgent ${u.id}`, sentBy: me(), flight: tnr ? '' : 'Premier vol disponible vers ' + orig(f), lines: m1 };
       ENVOIS.unshift(env);
-      m1.forEach(g => { const a = A(g.code); takeStock(a, g.from, g.qty); const lt = g.lot && a.lots.find(x => x.lot === g.lot); if (lt) lt.qty = Math.max(0, lt.qty - g.qty); logMove(env.id, `Complément urgent → ${STORE(env.dest).short} (en transit)`, g.code, g.from, -g.qty); });
+      m1.forEach(g => { const a = A(g.code); takeFromLot(a, g.from, g.lot, g.rec, g.qty); logMove(env.id, `Complément urgent → ${STORE(env.dest).short} (en transit)`, g.code, g.from, -g.qty); });
       NOTIFS.unshift({ to: tnr ? 'PREST' : env.dest, date: now(), text: `Envoi urgent ${env.id} en transit (${u.id}).` });
       msg += ` Envoi ${env.id} en transit vers ${STORE(env.dest).short}.`;
     }
     const escs = srcs.filter(k => ESCALES.includes(k) && sp.some(x => x.src[k]));
     escs.forEach(k => {
-      const s = { id: newId('SOR'), kind: 'Complément urgent (source escale)', store: k, urg: u.id, flight: u.flight, trigger: `Validation ${me()}`, by: me(), createdBy: meName(), date: now(), status: 'À exécuter', validatedBy: me(), lines: sp.filter(x => x.src[k]).map(x => ({ code: x.l.code, qty: x.src[k] })) };
+      const s = { id: newId('SOR'), kind: 'Complément urgent (source escale)', store: k, urg: u.id, flight: u.flight, trigger: `Validation ${me()}`, by: me(), createdBy: meName(), date: now(), status: 'À exécuter', validatedBy: me(), lines: sp.flatMap(x => x.picks.filter(p => p.src === k).map(p => ({ code: x.l.code, qty: p.qty, lot: p.lot, ...(p.rec ? { rec: true } : {}) }))) };
       SORTIES.unshift(s);
-      NOTIFS.unshift({ to: k, date: now(), text: `À sortir : ${s.lines.map(l => `${l.qty} × ${A(l.code).name}`).join(', ')} pour le complément urgent ${u.id} (vol ${u.flight}). Confirmez la sortie dans « Sorties de stock » : votre stock diminue à la confirmation.` });
+      NOTIFS.unshift({ to: k, date: now(), text: `À sortir : ${s.lines.map(l => `${l.qty} × ${A(l.code).name} (lot ${l.lot || 'sans lot'})`).join(', ')} pour le complément urgent ${u.id} (vol ${u.flight}). Confirmez la sortie dans « Sorties de stock » : votre stock diminue à la confirmation.` });
     });
     u.status = escs.length ? 'Validée — sorties escales à confirmer' : 'Servie';
     if (escs.length) msg += ` Notification « à sortir » envoyée à ${escs.join(', ')}.`;
@@ -117,16 +124,21 @@ function UrgentDecision({ id }) {
   };
   return (
     <>
-      <Box>Répartition proposée automatiquement (modifiable) : {!escFirst(f) ? 'vol au départ de TNR : magasin du prestataire puis M1 ; les escales de la rotation ne sont ouvertes que si TNR ne suffit pas.' : `vol au départ de ${orig(f)} : l'appareil a déjà quitté TNR, les escales de la rotation sont proposées en priorité, puis prestataire et M1 (envoi par le premier vol disponible).`} Une escale source doit confirmer la sortie ; son stock ne diminue qu'à ce moment.</Box>
-      <Table heads={['Article', '>Demandé', ...srcs.map(k => `>${STORE(k).short}`)]}
-        rows={u.lines.map((l, i) => [<ArtLabel code={l.code} />, fmt(l.qty), ...srcs.map(k => ESCALES.includes(k) && !escAllowed(f, l)
-          ? <span className="text-[10px] text-slate-400">non autorisé<br />(TNR suffisant)</span>
-          : <><input type="number" min="0" value={split[i][k]} onChange={e => setS(i, k, e.target.value)} className="w-20 text-right frappe-input px-2 py-1 font-semibold" /><div className="text-[10px] text-slate-400">dispo {fmt(avail(A(l.code), k))}</div></>)])} />
+      <Box>Répartition proposée automatiquement (modifiable) : {!escFirst(f) ? 'vol au départ de TNR : magasin du prestataire puis M1 ; les escales de la rotation ne sont ouvertes que si TNR ne suffit pas.' : `vol au départ de ${orig(f)} : l'appareil a déjà quitté TNR, les escales de la rotation sont proposées en priorité, puis prestataire et M1 (envoi par le premier vol disponible).`} Pour chaque source, choisissez le lot (sa péremption est affichée) et la quantité prise dans ce lot. Une escale source doit confirmer la sortie du lot indiqué ; son stock ne diminue qu'à ce moment.</Box>
+      {u.lines.map((l, i) => { const a = A(l.code), okE = escAllowed(f, l), on = k => !ESCALES.includes(k) || okE; return (
+        <div key={i} className="p-3 rounded-lg border border-slate-200 bg-white space-y-2">
+          <div className="flex flex-wrap items-center gap-3"><ArtLabel code={l.code} /><span className="text-[11px] text-slate-500">Demandé : <strong>{fmt(l.qty)}</strong> {a.unit}</span><span className="ml-auto"><LotTot v={sum(srcs.filter(on), k => pickedQty(split[i][k]))} want={l.qty} label="Réparti" /></span></div>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-2">{srcs.map(k => (
+            <div key={k} className="p-2 rounded-lg border border-slate-200 bg-slate-50 space-y-1">
+              <div className="flex flex-wrap items-center gap-2"><strong>{STORE(k).short}</strong><span className="text-[10px] text-slate-500">disponible {fmt(avail(a, k))}</span>{ESCALES.includes(k) && okE && <span className="text-[10px] text-slate-500">— sortie à confirmer par l'escale</span>}{on(k) && <span className="ml-auto"><LotTot v={pickedQty(split[i][k])} label="Pris" /></span>}</div>
+              {on(k) ? <LotTable code={l.code} store={k} value={split[i][k]} onChange={x => setS(i, k, x)} /> : <div className="text-[10px] text-slate-400">Non autorisé : TNR suffit pour cet article.</div>}
+            </div>))}</div>
+        </div>); })}
       <div className="grid sm:grid-cols-2 gap-3">
         <Field label="Ouverture du magasin hors horaires ?"><Select {...bind('hors')} opts={['Non', 'Oui']} /></Field>
         <Field label="Si oui : accord préalable du responsable des prestations à bord (nom)"><Input {...bind('accord')} /></Field>
       </div>
-      <Actions><Btn k="red" on={() => decide(false)}>Refuser</Btn><Btn k="ok" on={() => decide(true)}>Valider le besoin & les sources</Btn></Actions>
+      <Actions><Btn k="red" on={() => decide(false)}>Refuser</Btn><Btn k="ok" on={() => decide(true)}>Valider le besoin, les sources & les lots</Btn></Actions>
     </>
   );
 }
@@ -138,10 +150,10 @@ export function openUrgent(id) {
     return (
       <>
         {head}
-        <Table heads={['Article', '>Demandé', 'Sources retenues']} rows={u.lines.map(l => [<ArtLabel code={l.code} />, fmt(l.qty), srcTxt(l)])} />
+        <Table heads={['Article', '>Demandé', 'Sources retenues', 'Lots pris (péremption)']} rows={u.lines.map(l => [<ArtLabel code={l.code} />, fmt(l.qty), srcTxt(l), l.lots && l.lots.length ? l.lots.map((p, j) => <div key={j}>{STORE(p.src).short} · {p.lot || 'sans lot'}{p.rec ? ' (récupéré)' : ''} · {frDate(lotExpiryAt(l.code, p.src, p.lot))} · {fmt(p.qty)}</div>) : '—'])} />
         {sor.length > 0 && <><H3>Sorties demandées aux escales</H3><SortieTable list={sor} /></>}
       </>
     );
   });
-  openModal(`Complément urgent ${u.id} — validation & sources`, `${u.escale} • ${u.flight}`, () => <>{head}<UrgentDecision id={id} /></>);
+  openModal(`Complément urgent ${u.id} — validation, sources & lots`, `${u.escale} • ${u.flight}`, () => <>{head}<UrgentDecision id={id} /></>);
 }

@@ -1,6 +1,6 @@
 // Utilitaires & règles métier (reprises du prototype, sans HTML).
 import {
-  parseFr, TODAY, ISO_3M, STORES_META, ESCALES, ARTICLES, PARTNERS, DELEGATIONS, ENVOIS, MOVEMENTS, BCS, ETATS, LAST_COUNT,
+  parseFr, TODAY, ISO_TODAY, ISO_3M, STORES_META, ESCALES, ARTICLES, PARTNERS, DELEGATIONS, ENVOIS, MOVEMENTS, BCS, ETATS, LAST_COUNT,
   DAS, OFFERS, FLIGHTS, URG_ALLOW, RECEPTIONS, REQ_PREST, DEM_ESC, PERTES, WEEK, RIGHTS, RECOVERIES, ROULANT, COUNT_PLAN,
   frToDate, consoAt, rotLegs, rotRoute, personsFor, stdFor, INVENTAIRES
 } from '../data/db';
@@ -85,6 +85,33 @@ export const transitTo = (code, store) => sum(ENVOIS.filter(e => ['En transit', 
 export const byArrival = (x, y) => parseFr(x.arrival) - parseFr(y.arrival);
 export const sortedLots = code => [...A(code).lots].filter(l => l.qty > 0).sort(byArrival);
 export const firstLot = code => (sortedLots(code)[0] || {}).lot || '';
+// ----- v5.8 — Choix des lots : lot choisi (péremption visible) et quantité prise dans ce lot -----
+export const lotExpiryAt = (code, st, lot) => st === 'M1' ? lotExpiry(code, lot) : ((((A(code).elots || {})[st]) || []).find(x => x.lot === lot) || {}).expiry || '';
+// Lots d'un magasin dans l'ordre de sortie proposé : récupérés d'abord ; M1 : lot le plus ancien ; escales / ESD : péremption la plus proche
+export function storeLots(a, s) {
+  if (s === 'M1') {
+    const r = recovOf(a, 'M1');
+    return [...(r > 0 ? [{ lot: 'RÉCUPÉRÉS', arrival: '—', expiry: '', qty: r, rec: true }] : []),
+      ...[...a.lots].filter(l => l.qty > 0).sort(byArrival).map(l => ({ lot: l.lot, arrival: l.arrival, expiry: l.expiry || '', qty: l.qty, rec: false }))];
+  }
+  return LOT_STORE(s) ? escLots(a, s).filter(l => l.qty > 0).map(l => ({ ...l })) : [];
+}
+export const lotKey = l => l.lot + (l.rec ? '|R' : '');
+// lots proposés pour une quantité (ordre de sortie), plafonnés par le disponible du magasin
+export function laPropose(a, s, want) {
+  let left = Math.min(want, Math.max(0, avail(a, s))); const out = {};
+  storeLots(a, s).forEach(l => { const q = Math.min(left, l.qty); if (q > 0) { out[lotKey(l)] = q; left -= q; } });
+  return out;
+}
+// sortie d'un lot précis (au lieu du FEFO automatique) ; renvoie la quantité « récupérée » sortie
+export function takeFromLot(a, s, lot, rec, q) {
+  a.stocks[s] = (a.stocks[s] || 0) - q;
+  if (rec) a.recov[s] = Math.max(0, recovOf(a, s) - q);
+  if (s === 'M1') { const lt = !rec && a.lots.find(x => x.lot === lot); if (lt) lt.qty = Math.max(0, lt.qty - q); }
+  else if (LOT_STORE(s)) { const L = (a.elots || {})[s] || [], x = L.find(y => y.lot === lot && !!y.rec === !!rec); if (x) x.qty -= q; if (a.elots) a.elots[s] = L.filter(y => y.qty > 0); }
+  return rec ? q : 0;
+}
+export const expCls = iso => !iso ? 'text-slate-400' : iso < ISO_TODAY ? 'text-red-700 font-bold' : iso <= ISO_3M ? 'text-amber-700 font-bold' : 'text-slate-700';
 export const activeCodes = () => ARTICLES.filter(a => a.active).map(a => a.code);
 export const linesStr = lines => lines.map(l => `${fmt(l.qty)} × ${A(l.code).name}`);
 let SEQ = 110, MSEQ = 10;

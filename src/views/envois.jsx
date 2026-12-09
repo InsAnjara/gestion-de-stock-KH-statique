@@ -7,8 +7,9 @@ import {
 } from '../data/db';
 import {
   A, STORE, fmt, sum, avail, me, meName, isMag, isResp, isTNR, isCreator, parseFr, now, newId, addStock, takeStock, logMove, firstLot, frDate,
-  transitLeft, transitTo, escMin, escTarget, myStores, m1Frozen, frozenMsg, lotExpiry, deleteDraft, mySite, isPast
+  transitLeft, transitTo, escMin, escTarget, myStores, m1Frozen, frozenMsg, lotExpiry, deleteDraft, mySite, isPast, takeFromLot
 } from '../lib/helpers';
+import { EnvLots, envBlocks, lotPicks } from '../components/lots';
 import { downloadCsv, downloadSheet, readSheet, parseImport } from '../lib/files';
 import {
   PageHead, Table, Btn, Mini, Pill, Mono, ArtLabel, LinesTxt, KV, VTabs, Tabs, Field, Input, Select, FileInput, Foot, Actions, H3, Box, Danger,
@@ -37,21 +38,24 @@ function EnvoiForm({ ctx, init }) {
   const { kind } = ctx, { env, dest: to, motif } = init;
   const flights = FLIGHTS.filter(f => (f.date === TOMORROW || (f.date === TODAY && f.dep > '14:30')) && f.load && rotRoute(f).includes(to)).map(f => `${f.num} du ${f.date} (${rotRoute(f)})`);
   const confirmStep = kind === 'PREST' && env && env.status === 'Brouillon';
-  const withRefs = confirmStep || kind === 'ESCALE';
-  const cols = [{ k: 'code', type: 'art', span: 5, label: 'Article', lot: true }, { k: 'qty', span: 2, label: withRefs ? 'Qté envoyée' : 'Qté prévue' }, { k: 'lot', type: 'lot', span: 4, label: 'Lot (entrée / péremption)' }];
+  const withRefs = confirmStep || kind === 'ESCALE', byLot = kind === 'ESCALE';
+  const cols = [{ k: 'code', type: 'art', span: 5, label: 'Article', lot: true }, { k: 'qty', span: 2, label: confirmStep ? 'Qté envoyée' : 'Qté prévue' }, { k: 'lot', type: 'lot', span: 4, label: 'Lot (entrée / péremption)' }];
   const [lines, setLines, read] = useLines(cols, init.lines);
   const fOpts = flights.length ? flights : ['À préciser par le fret'];
   const [flight, setFlight] = useState(fOpts[0]);
   const [refs, setRefs] = useState([]);
+  const [blocks, setBlocks] = useState(() => byLot ? envBlocks(init.lines) : []);
   const save = confirm => {
-    const ls = read().filter(l => l.qty > 0);
-    if (!ls.length) return toast('Ajoutez au moins un article.');
+    let ls;
+    if (byLot) { ls = []; for (const b of blocks) { const r = lotPicks(b.code, 'M1', b.v); if (r.err) return toast(r.err); ls.push(...r.picks); } }
+    else ls = read().filter(l => l.qty > 0);
+    if (!ls.length) return toast(byLot ? 'Saisissez une quantité sur au moins un lot.' : 'Ajoutez au moins un article.');
     if (confirm && m1Frozen()) return toast(frozenMsg());
-    if (confirm) for (const l of ls) { const a = A(l.code); if (l.qty > avail(a, 'M1')) return toast(`${a.name} : quantité supérieure au disponible M1 (${avail(a, 'M1')}). Vérifiez la situation.`); }
+    if (confirm) { const tot = {}; ls.forEach(l => tot[l.code] = (tot[l.code] || 0) + l.qty); for (const [c, q] of Object.entries(tot)) { const a = A(c); if (q > avail(a, 'M1')) return toast(`${a.name} : ${q} au total, supérieur au disponible M1 (${avail(a, 'M1')}). Vérifiez la situation.`); } }
     let e = ctx.envId ? ENVOIS.find(x => x.id === ctx.envId) : null;
     const isNew = !e;
     if (isNew) e = { id: newId('ENV'), kind, dest: to, src: ctx.srcId || '', parent: ctx.parentId || '', date: now(), motif, createdBy: meName(), lines: [] };
-    const nl = ls.map(l => ({ code: l.code, qty: l.qty, lot: l.lot }));
+    const nl = ls.map(l => ({ code: l.code, qty: l.qty, lot: l.lot, ...(l.rec ? { rec: true } : {}) }));
     // références vérifiées avant toute écriture : une erreur ne laisse pas d'envoi à moitié créé
     if (confirm) { const err = assignEnvRefs(e, nl, refs.map(x => x.ref)); if (err) return toast(err); }
     if (isNew) ENVOIS.unshift(e);
@@ -62,8 +66,9 @@ function EnvoiForm({ ctx, init }) {
     if (confirm) {
       e.date = now(); e.sentBy = me();
       ls.forEach(l => {
-        const a = A(l.code); takeStock(a, 'M1', l.qty);
-        const lt = a.lots.find(x => x.lot === l.lot); if (lt) lt.qty = Math.max(0, lt.qty - l.qty);
+        const a = A(l.code);
+        if (byLot) takeFromLot(a, 'M1', l.lot, l.rec, l.qty);
+        else { takeStock(a, 'M1', l.qty); const lt = a.lots.find(x => x.lot === l.lot); if (lt) lt.qty = Math.max(0, lt.qty - l.qty); }
         logMove(e.id, `${e.kind === 'PREST' ? 'Livraison prestataire' : 'Dotation escale'} → ${STORE(e.dest).short} (en transit)`, l.code, 'M1', -l.qty);
         if (!SUGGESTED.some(s => s.code === l.code)) SUGGESTED.push({ code: l.code, store: 'M1', ref: e.id, date: TODAY });
       });
@@ -75,7 +80,7 @@ function EnvoiForm({ ctx, init }) {
     if (confirm && e.kind === 'ESCALE') openBordereau(e.id);
     toast(confirm ? `${e.id} : articles en transit vers ${STORE(e.dest).short}. Suggestion : lancer un comptage « contrôle après sortie ».` : `${e.id} enregistré en brouillon.`);
   };
-  const hasSerial = lines.some(l => l.code && A(l.code) && isSerial(A(l.code)));
+  const hasSerial = (byLot ? blocks : lines).some(l => l.code && A(l.code) && isSerial(A(l.code)));
   return (
     <>
       <Stepper steps={kind === 'PREST' ? STEPS_PREST : STEPS_ESC} cur={kind === 'PREST' ? (confirmStep ? 2 : 1) : 2} />
@@ -87,7 +92,7 @@ function EnvoiForm({ ctx, init }) {
           <UnitPicker pool={envPool()} value={refs} onChange={setRefs} hint="si vide, les chariots utilisables du M1 sont attribués automatiquement" />
         </div>
       )}
-      <LineEditor cols={cols} rows={lines} setRows={setLines} />
+      {byLot ? <EnvLots blocks={blocks} setBlocks={setBlocks} /> : <LineEditor cols={cols} rows={lines} setRows={setLines} />}
       <Foot>
         {kind === 'PREST' && (!env || env.status === 'Brouillon') && <Btn k={env ? 'sec' : 'pri'} on={() => save(false)}>Enregistrer en brouillon</Btn>}
         {(kind === 'ESCALE' || env) && <Btn k="pri" on={() => save(true)}>{kind === 'PREST' ? 'Confirmer les quantités envoyées' : 'Valider & générer le bordereau'}</Btn>}
@@ -429,7 +434,7 @@ function openBlindReception(id, complement = false) {
 // Écritures de la réception (e.tmp / e.tmpRefs) ; renvoie le message de fin
 function finalizeBlind(e, idx, complement, proof) {
   if (proof) { e.justif = proof.file; e.cause = proof.cause; }
-  idx.forEach(i => { const l = e.lines[i], v = e.tmp[i]; l.received = (l.received || 0) + v.rec; l.refused = (l.refused || 0) + v.ref; if (v.rec) { addStock(A(l.code), e.dest, v.rec, { lot: l.lot, expiry: lotExpiry(l.code, l.lot) }); logMove(e.id, `${complement ? 'Réception complémentaire' : 'Réception confirmée'} ${STORE(e.dest).short}`, l.code, e.dest, v.rec); } });
+  idx.forEach(i => { const l = e.lines[i], v = e.tmp[i]; l.received = (l.received || 0) + v.rec; l.refused = (l.refused || 0) + v.ref; if (v.rec) { addStock(A(l.code), e.dest, v.rec, { lot: l.lot, expiry: l.exp || lotExpiry(l.code, l.lot), rec: !!l.rec }); logMove(e.id, `${complement ? 'Réception complémentaire' : 'Réception confirmée'} ${STORE(e.dest).short}`, l.code, e.dest, v.rec); } });
   applyRefRec(e, Object.values(e.tmpRefs || {}).flat());
   (e.receptions = e.receptions || []).push({ date: now(), by: me(), complement, detail: idx.map(i => `${A(e.lines[i].code).name} +${e.tmp[i].rec}${e.tmp[i].ref ? ` (refusé ${e.tmp[i].ref})` : ''}`).join(', ') });
   delete e.tmp; delete e.tmpRefs;

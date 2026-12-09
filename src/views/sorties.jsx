@@ -2,7 +2,7 @@
 import { useState } from 'react';
 import { state, openModal, toast, done, tabOf } from '../store';
 import { TODAY, ESCALES, FLIGHTS, ARTICLES, NOTIFS, URGENTS, SORTIES, ENVOIS, REGISTRE } from '../data/db';
-import { A, STORE, fmt, avail, me, meName, can, isMag, isResp, now, newId, takeStock, addStock, logMove, firstLot, recovOf, m1Frozen, frozenMsg, flightLabel, activeCodes, linesStr } from '../lib/helpers';
+import { A, STORE, fmt, avail, me, meName, can, isMag, isResp, now, newId, takeStock, addStock, logMove, firstLot, recovOf, m1Frozen, frozenMsg, flightLabel, activeCodes, linesStr, takeFromLot, lotExpiryAt, frDate } from '../lib/helpers';
 import { PageHead, Table, Btn, Pill, Mono, ArtLabel, LinesTxt, KV, VTabs, Field, Input, Select, FileInput, Foot, Actions, H3, Box, Static, Stepper, LineEditor, useLines, useForm, ART_QTY, initLines } from '../components/ui';
 
 const SORTIE_CAS = ['Panne appareil', 'Retard', 'Annulation', 'Déroutement', "Changement d'appareil", 'Retour au parking / remise des gaz', 'Autre vol irrégulier'];
@@ -115,14 +115,14 @@ function HoldDecision({ s }) {
 export function openSortie(id) {
   const s = SORTIES.find(x => x.id === id);
   openModal(`Sortie ${s.id}`, `${s.kind}${s.cas ? ' — ' + s.cas : ''} • ${STORE(s.store).label}`, () => {
-    const hold = s.status === 'En attente de décision' && isResp(), recv = s.lines.some(l => l.received != null);
+    const hold = s.status === 'En attente de décision' && isResp(), recv = s.lines.some(l => l.received != null), lotC = s.lines.some(l => l.lot !== undefined);
     return (
       <>
         <Stepper steps={SORTIE_STEPS} cur={sortieStep(s)} />
         <KV pairs={[['Statut', <Pill>{s.status}</Pill>], ['Déclenchée par', s.trigger], ['Auteur', s.by], ['Validée par', s.validatedBy || '—'], ['Vers', s.dest ? STORE(s.dest).short : '—'], ['Vol', s.flight || '—'], ['Complément urgent', s.urg || '—'], ['Récupération', s.recup || '—']]} />
         {s.comment && <Box>{s.comment}</Box>}
-        <Table heads={['Article', '>Quantité', `>Disponible ${STORE(s.store).short}`, '>dont récupérés', ...(recv ? ['>Reçu M1'] : [])]}
-          rows={s.lines.map(l => [<ArtLabel code={l.code} />, fmt(l.qty), fmt(avail(A(l.code), s.store)), fmt(recovOf(A(l.code), s.store)), ...(recv ? [fmt(l.received)] : [])])} />
+        <Table heads={['Article', ...(lotC ? ['Lot à sortir (péremption)'] : []), '>Quantité', `>Disponible ${STORE(s.store).short}`, '>dont récupérés', ...(recv ? ['>Reçu M1'] : [])]}
+          rows={s.lines.map(l => [<ArtLabel code={l.code} />, ...(lotC ? [l.lot !== undefined ? `${l.lot || 'sans lot'}${l.rec ? ' (récupéré)' : ''} · ${frDate(lotExpiryAt(l.code, s.store, l.lot))}` : '—'] : []), fmt(l.qty), fmt(avail(A(l.code), s.store)), fmt(recovOf(A(l.code), s.store)), ...(recv ? [fmt(l.received)] : [])])} />
         {s.decision && <Box className="bg-emerald-50 border-emerald-200 text-emerald-900">Décision : <strong>{s.decision.kind}</strong>{s.decision.detail ? ' — ' + s.decision.detail : ''} ({s.decision.by})</Box>}
         {hold && <HoldDecision s={s} />}
         {s.status === 'À valider' && can('sortie_valid') && <Actions><Btn k="red" on={() => decideSortie(id, false)}>Refuser</Btn><Btn k="ok" on={() => decideSortie(id, true)}>Valider la sortie</Btn></Actions>}
@@ -143,7 +143,7 @@ function execSortie(id) {
   if (m1Frozen(s.store)) return toast(frozenMsg());
   for (const l of s.lines) if (l.qty > avail(A(l.code), s.store)) return toast(`${A(l.code).name} : disponible ${s.store} insuffisant (${avail(A(l.code), s.store)}).`);
   let rec = 0;
-  s.lines.forEach(l => { rec += takeStock(A(l.code), s.store, l.qty); logMove(s.id, `${s.kind}${s.dest ? ' → ' + STORE(s.dest).short + ' (en transit)' : ''}${s.flight ? ' • ' + s.flight : ''}`, l.code, s.store, -l.qty); });
+  s.lines.forEach(l => { rec += l.lot !== undefined ? takeFromLot(A(l.code), s.store, l.lot, l.rec, l.qty) : takeStock(A(l.code), s.store, l.qty); logMove(s.id, `${s.kind}${s.dest ? ' → ' + STORE(s.dest).short + ' (en transit)' : ''}${s.flight ? ' • ' + s.flight : ''}`, l.code, s.store, -l.qty); });
   s.status = s.dest ? 'En transit' : 'Exécutée'; s.execBy = me();
   if (s.dest) NOTIFS.unshift({ to: 'M1', date: now(), text: `Sortie ${s.id} en transit de ${s.store} vers le magasin central : à réceptionner.` });
   if (s.urg) { const u = URGENTS.find(x => x.id === s.urg); if (u && !SORTIES.some(x => x.urg === u.id && x.status === 'À exécuter')) u.status = 'Servie'; }

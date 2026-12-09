@@ -37,7 +37,7 @@ export function Header() {
             <div className="leading-tight">
               <div className="flex items-center gap-1.5">
                 <span className="font-semibold text-sm text-slate-900">Commissariat &amp; Stock</span>
-                <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">React v5.7</span>
+                <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">React v5.8</span>
               </div>
               <p className="text-[11px] text-slate-500 hidden sm:block">Frappe UI • Prestations à Bord</p>
             </div>
