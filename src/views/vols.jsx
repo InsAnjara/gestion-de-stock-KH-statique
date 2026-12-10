@@ -1,23 +1,24 @@
-// Vols : rotations, dotations H-2 et prévisionnel J-1 (v5.6, voir ./dotation), estimations, situation prévue en fin de journée.
-import { state, openModal, toast, done, refresh } from '../store';
+// Vols : rotations, préparation H-1h30 et prévisionnel J-1 (v6.0, voir ./dotation), estimations, situation prévue en fin de journée.
+import { useState } from 'react';
+import { state, openModal, toast, refresh } from '../store';
 import {
-  TODAY, TOMORROW, WEEK, DAY_NAMES, FLIGHTS, ETATS, ARTICLES, ENVOIS, SORTIES, REQ_PREST, DEM_ESC, BCS,
-  FL, dest, rotLegs, rotRoute, loadFlight, personsFor, typeRule, stdFor, consoAt
+  TODAY, TOMORROW, WEEK, DAY_NAMES, FLIGHTS, ETATS, ARTICLES, ENVOIS, SORTIES, REQ_PREST, DEM_ESC, BCS, NOTIFS,
+  FL, dest, rotLegs, rotRoute, loadFlight, forcedPlage, legDur, svcOf, dotDetail
 } from '../data/db';
-import { A, fmt, sum, avail, isResp, parseFr, dotationFor, dotationLegs, qtyIn, estimate, used, allow, transitTo, bcOut } from '../lib/helpers';
-import { PageHead, Table, Btn, Mini, Pill, Mono, ArtLabel, KV, Tabs, Box, Danger, Actions } from '../components/ui';
+import { A, fmt, sum, avail, isResp, parseFr, now, dotationFor, qtyIn, estimate, used, allow, transitTo, bcOut } from '../lib/helpers';
+import { PageHead, Table, Btn, Mini, Pill, Mono, ArtLabel, KV, Tabs, Box, Danger, Actions, H3, INP } from '../components/ui';
 import { openReqPrestForm } from './envois';
-import { DOT_ST, ClockBar, VolsH2, VolsJ1, openPrep, openProgChange, canProgChange, genJ1, DotCycle, sumLines, okLines } from './dotation';
+import { DOT_ST, ClockBar, VolsH2, VolsJ1, openPrep, openProgChange, canProgChange, genJ1, regenAll, DotCycle, dotLog, sumLines, okLines } from './dotation';
 
 const dayTabs = WEEK.map((w, i) => [w, `${DAY_NAMES[i]} ${w.slice(0, 5)}`]);
 export function Vols() {
-  const pab = state.role === 'pab_dot', items = [['programme', 'Rotations'], ['h2', `Dotations H-2 du ${TODAY.slice(0, 5)}`], ['j1', 'Prévisionnel J-1'], ['estimation', 'Estimation jour / semaine']];
+  const pab = state.role === 'pab_dot', items = [['programme', 'Rotations'], ['h2', `Préparation H-1h30 du ${TODAY.slice(0, 5)}`], ['j1', 'Prévisionnel J-1'], ['estimation', 'Estimation jour / semaine']];
   const t = items.some(i => i[0] === state.volTab) ? state.volTab : 'programme';
   return (
     <>
       <PageHead crumb="Prestations à bord › Vol · Rotation · Dotation" title="Rotations & dotations des vols"
-        sub="Programme reçu de l'API vols ; les rotations sont reconstituées par appareil, lieu et heure. La veille, le service PAB génère le prévisionnel J-1. Deux heures avant chaque départ, le système génère la dotation de la rotation (récupérés disponibles d'abord) ; le prestataire la prépare et la fige. Elle ne change ensuite que si le programme de ce vol change (annulation, itinéraire, heure, appareil). Le stock prestataire diminue au départ."
-        actions={<>{pab && <><Btn on={() => genJ1(TOMORROW)}>Générer le prévisionnel J-1 du {TOMORROW.slice(0, 5)}</Btn><Btn k="red" on={() => openProgChange()}>Changement de programme (API)</Btn></>}{(isResp() || pab) && <Btn k="pri" on={() => openDayPreview('PREST_ESD')}>Situation prévue en fin de journée</Btn>}</>} />
+        sub="Programme reçu de l'API vols ; les rotations sont reconstituées par appareil, lieu et heure. La veille, le service PAB génère le prévisionnel J-1. Une heure trente avant chaque départ, le système génère la dotation de la rotation et alerte le prestataire ; il prépare d'abord les chariots et armoires (plomb plastique posé sur chacun), puis le reste, et place la dotation en zone de préparation (figée). Après un changement de programme reçu de l'API, le service PAB appuie sur « Regénérer les dotations des vols » : une dotation figée ne change que si son propre vol a changé. Le stock prestataire diminue au départ."
+        actions={<>{pab && <><Btn on={() => genJ1(TOMORROW)}>Générer le prévisionnel J-1 du {TOMORROW.slice(0, 5)}</Btn><Btn on={() => openProgChange()}>Simuler un changement de programme (API)</Btn><Btn k={state.regenPending ? 'red' : 'sec'} on={regenAll}>Regénérer les dotations des vols{state.regenPending ? ' •' : ''}</Btn></>}{(isResp() || pab) && <Btn k="pri" on={() => openDayPreview('PREST_ESD')}>Situation prévue en fin de journée</Btn>}</>} />
       <ClockBar />
       <Tabs items={items} active={t} onPick={k => { state.volTab = k; refresh(); }} />
       {t === 'programme' ? <VolsProgramme /> : t === 'h2' ? <VolsH2 /> : t === 'j1' ? <VolsJ1 /> : <VolsEstimation />}
@@ -31,40 +32,58 @@ function VolsProgramme() {
   return (
     <>
       <div className="frappe-card p-3 flex flex-wrap items-center gap-2 text-xs"><Tabs items={dayTabs} active={d} onPick={k => { state.volDate = k; refresh(); }} /></div>
-      <Table heads={['Rotation (appareil)', 'Étape', 'Vol', 'Trajet', 'Départ', 'Type', 'Tranche', '>Pers. servies', 'Dotation', 'Statut', '']}
+      <Table heads={['Rotation (appareil)', 'Étape', 'Vol', 'Trajet', 'Départ', 'Type', 'Plage', '>Temps de vol', 'Dotation', 'Statut', '']}
         rows={list.map(f => {
-          const L = loadFlight(f), dot = dotationFor(f);
-          const dcell = f.cancelled ? <span className="text-red-600">annulée</span> : f.load ? <><strong>{dot.length} articles</strong> • {rotLegs(f).length} étape(s){f.changed && <> • <span className="text-amber-700 font-semibold">programme modifié</span></>}</> : L.load ? <span className="text-slate-500">incluse dans {L.num} (TNR)</span> : <span className="text-amber-700">rotation ne partant pas de TNR</span>;
-          return { on: () => openFlight(f.id), cls: f.leg === 1 ? 'border-t-2 border-slate-200' : '', c: [f.leg === 1 ? <><strong>{rotRoute(f)}</strong><div className="text-[10px] text-slate-500">{f.reg} • {f.ac}</div></> : '', `${f.leg}/${rotLegs(f).length}`, <Mono>{f.num}</Mono>, f.route, f.dep, f.type, f.service,
-            <>{personsFor(f)}{f.type === 'Passager' && <span className="text-[10px] text-slate-400"> ({f.pax} rés.)</span>}</>, dcell, <Pill>{flightStatus(f)}</Pill>,
-            state.role === 'prestataire' && f.load && f.dot && [DOT_ST.H2, DOT_ST.MOD].includes(f.dot.status) && !f.cancelled ? <Mini on={() => openPrep(f.id)}>Préparer & figer</Mini>
+          const L = loadFlight(f), dot = dotationFor(f), sv = f.load ? svcOf(f) : null;
+          const dcell = f.cancelled ? <span className="text-red-600">annulée</span> : f.load ? <>{dot.length} articles • {rotLegs(f).length} étape(s){f.changed && <> • <span className="text-amber-700 font-semibold">programme modifié</span></>}</> : L.load ? <span className="text-slate-500">incluse dans {L.num} (TNR)</span> : <span className="text-amber-700">rotation ne partant pas de TNR</span>;
+          return { on: () => openFlight(f.id), cls: f.leg === 1 ? 'border-t-2 border-slate-200' : '', c: [f.leg === 1 ? <><strong>{rotRoute(f)}</strong><div className="text-[10px] text-slate-500">{f.reg} • {f.ac}</div></> : '', `${f.leg}/${rotLegs(f).length}`, <Mono>{f.num}</Mono>, f.route, f.dep, f.type, <>{f.service}{forcedPlage(f) && <span className="text-[10px] text-slate-500"> (forcé)</span>}</>, `${legDur(f)} min`,
+            sv ? <><strong>{sv.type.short}{sv.add ? ' + additif' : ''}</strong><div className="text-[11px]">{dcell}</div></> : dcell, <Pill>{flightStatus(f)}</Pill>,
+            state.role === 'prestataire' && f.load && f.dot && [DOT_ST.H2, DOT_ST.MOD].includes(f.dot.status) && !f.cancelled ? <Mini on={() => openPrep(f.id)}>Préparer</Mini>
               : canProgChange(f) ? <Mini on={() => openProgChange(f.id)}>Changer le programme</Mini> : ''] };
         })} />
     </>
   );
 }
+// Lignes « selon commande / selon nb PEQ » : la valeur de la fiche est une référence, ajustée vol par vol au J-1
+function FlightDot({ f }) {
+  const D = dotDetail(f), sv = D.s, editAdj = state.role === 'pab_dot' && !f.cancelled && (!f.dot || f.dot.status === DOT_ST.J1) && [TODAY, TOMORROW].includes(f.date);
+  const [adj, setAdj] = useState(() => Object.fromEntries(D.lines.filter(x => A(x.code).cmd).map(x => [x.code, x.adj ?? ''])));
+  const saveAdj = () => {
+    f.adj = f.adj || {};
+    Object.entries(adj).forEach(([c, v]) => { v = String(v).trim(); if (v === '') delete f.adj[c]; else f.adj[c] = Math.max(0, parseInt(v) || 0); });
+    if (f.dot && f.dot.j1) { f.dot.j1.lines = dotationFor(f); dotLog(f, 'Ajustement J-1 des lignes « selon commande »'); }
+    NOTIFS.unshift({ to: 'PREST', date: now(), text: `Dotation ${f.num} du ${f.date} : lignes « selon commande » ajustées.` });
+    refresh(); toast('Ajustements J-1 enregistrés : le prévisionnel du vol est recalculé.');
+  };
+  return (
+    <>
+      <H3>Type de service : {sv.type.short}{sv.add ? ' + additif multitronçon' : ''}</H3>
+      <Table heads={['Étape', 'Vol', 'Trajet', 'Départ', 'Plage', '>Temps de vol']} rows={sv.deps.map((x, i) => [i + 1, <Mono>{x.f.num}</Mono>, <>{x.f.route}{x.f.changed && <span className="text-[10px] text-amber-700"> modifié</span>}</>, x.f.dep, `${x.plage}${x.forced ? ' (forcée)' : ''}`, `${legDur(x.f)} min`])} />
+      <ul className="list-disc pl-5 text-[11px] text-slate-600">{sv.why.map((w, i) => <li key={i}>{w}</li>)}{D.crewOnly && <li>Type de vol « {f.type} » : articles passagers (PAX) non chargés.</li>}</ul>
+      <H3>Quantités à préparer (impact sur la préparation)</H3>
+      <Table heads={['Article', `>Colonne ${sv.type.short}`, '>Additif', '>Règle', '>Ajusté J-1', '>Total à préparer']} empty={f.cancelled ? 'Vol annulé.' : 'Aucune ligne.'}
+        rows={D.lines.map(x => [<><ArtLabel code={x.code} />{A(x.code).cmd && <span className="text-[10px] text-slate-500"> selon commande</span>}</>, fmt(x.base), x.add ? `+${fmt(x.add)}` : x.kio ? `+${x.kio} (Kiosé)` : '—', x.rule ? <span title={x.rule.note || ''}>{fmt(x.rule.qty)}</span> : '—',
+          editAdj && A(x.code).cmd ? <input type="number" min="0" value={adj[x.code]} placeholder={x.base + x.add} onChange={e => setAdj(s => ({ ...s, [x.code]: e.target.value }))} className={`${INP} w-20 text-right`} /> : x.adj != null ? fmt(x.adj) : '—', <strong>{fmt(x.total)}</strong>])} />
+      <DotCycle f={f} />
+      <Actions>
+        {editAdj && D.lines.some(x => A(x.code).cmd) && <Btn on={saveAdj}>Enregistrer les ajustements J-1</Btn>}
+        {canProgChange(f) && <Btn k="red" on={() => openProgChange(f.id)}>Changement de programme (API)</Btn>}
+        {f.dot && f.dot.lines.length > 0 && f.dot.lines[0].lot !== '—' && <Btn k="pri" on={() => openPrep(f.id)}>Voir la dotation (lots)</Btn>}
+      </Actions>
+    </>
+  );
+}
 export function openFlight(id) {
   const f = FL(id), L = loadFlight(f);
-  if (!f.load) return openModal(`Vol ${f.num} — ${f.route}`, `${f.date} • départ ${f.dep} • ${f.ac} ${f.reg} • ${f.type} • tranche ${f.service}`, () => (
+  if (!f.load) return openModal(`Vol ${f.num} — ${f.route}`, `${f.date} • départ ${f.dep} • ${f.ac} ${f.reg} • ${f.type} • plage ${f.service}`, () => (
     <>
-      <KV pairs={[['Rotation', rotRoute(f)], ['Étape', `${f.leg} / ${rotLegs(f).length}`], ['Personnes servies', `${personsFor(f)} (${typeRule(f.type)})`], ['Statut', <Pill>{flightStatus(f)}</Pill>]]} />
-      <Box>{L.load ? `La dotation de cette étape (tranche ${f.service}) est incluse dans celle de la rotation, chargée à TNR sur le vol ${L.num}.` : 'Rotation ne partant pas de TNR (exception) : aucune dotation calculée.'}</Box>
+      <KV pairs={[['Rotation', rotRoute(f)], ['Étape', `${f.leg} / ${rotLegs(f).length}`], ['Plage du départ', `${f.service}${forcedPlage(f) ? ' (forcée)' : ''}`], ['Temps de vol', `${legDur(f)} min`], ['Statut', <Pill>{flightStatus(f)}</Pill>]]} />
+      <Box>{L.load ? `Cette étape est couverte par la dotation de la rotation, chargée une seule fois à TNR sur le vol ${L.num}.` : 'Rotation ne partant pas de TNR (exception) : aucune dotation calculée.'}</Box>
       {L.load && <div className="flex justify-end"><Btn k="pri" on={() => openFlight(L.id)}>Voir la dotation de {L.num}</Btn></div>}
     </>
   ));
-  const std = stdFor(f), cv = consoAt(f.date);
-  openModal(`Rotation ${rotRoute(f)} — chargée sur ${f.num}`, `${f.date} • départ ${f.dep} • ${f.ac} ${f.reg} • ${f.type} (${typeRule(f.type)}) • paramétrage ${cv.version}${std ? ` + ${std.id}` : ''}${f.cancelled ? ' • ANNULÉ' : ''}`, () => {
-    const legs = dotationLegs(f), dot = dotationFor(f);
-    return (
-      <>
-        <Table heads={['Étape', 'Vol', 'Trajet', 'Départ', 'Tranche', '>Personnes servies']} rows={legs.map((x, i) => [i + 1, <Mono>{x.f.num}</Mono>, <>{x.f.route}{x.f.changed && <span className="text-[10px] text-amber-700"> modifié</span>}</>, x.f.dep, x.f.service, x.persons])} />
-        <Table heads={['Article', ...legs.map(x => `>${x.f.num}`), '>Standard', '>Calcul actuel']} empty={f.cancelled ? 'Vol annulé.' : 'Aucune ligne.'}
-          rows={dot.map(l => [<ArtLabel code={l.code} />, ...legs.map(x => fmt(qtyIn(x.lines, l.code))), fmt(std ? qtyIn(std.lines, l.code) : 0), <strong>{fmt(l.qty)}</strong>])} />
-        <DotCycle f={f} />
-        <Actions>{canProgChange(f) && <Btn k="red" on={() => openProgChange(f.id)}>Changement de programme (API)</Btn>}{f.dot && f.dot.lines.length > 0 && f.dot.lines[0].lot !== '—' && <Btn k="pri" on={() => openPrep(f.id)}>Voir la dotation (lots)</Btn>}</Actions>
-      </>
-    );
-  });
+  const D = dotDetail(f);
+  openModal(`Rotation ${rotRoute(f)} — chargée sur ${f.num}`, `${f.date} • départ ${f.dep} • ${f.ac} ${f.reg} • ${f.type} • fiche ${D.fd.ac} ${D.fd.version}${f.cancelled ? ' • ANNULÉ' : ''}`, () => <FlightDot key={f.id} f={f} />);
 }
 // Situation prévue en fin de journée (M1, prestataire) : en supposant que les sorties prévues du jour sont faites
 function dayPreviewRows(store) {
@@ -84,7 +103,7 @@ function dayPreviewRows(store) {
       inn = sum(BCS.filter(b => ['Commandé', 'Attente remplacement'].includes(b.status) && b.due && parseFr(b.due) <= parseFr(TODAY)), b => sum(b.lines.filter(l => l.code === c), bcOut))
         + sum(SORTIES.filter(s => s.dest === 'M1' && s.status === 'En transit'), s => q(s.lines));
     }
-    const cur = avail(a, store), prev = cur + inn - out, min = store === 'M1' ? a.minStock : a.prestMin || 0;
+    const cur = avail(a, store), prev = cur + inn - out, min = store === 'PREST_ESD' && !a.reuse ? a.minStock : 0;
     return { a, cur, inn, out, prev, min };
   }).filter(r => r.cur || r.inn || r.out);
 }

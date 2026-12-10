@@ -6,7 +6,7 @@ import {
   SUGGESTED, LAST_COUNT, VALO_DATE, ESCALES, MOVEMENTS, SORTIES, ROULANT, ISO_3M
 } from '../data/db';
 import {
-  A, STORE, fmt, sum, avail, cover, transitTo, me, isMag, isResp, isTNR, canAdmin, mga, parseFr, byArrival, frDate,
+  A, STORE, fmt, sum, avail, cover, planZone, transitTo, me, isMag, isResp, isTNR, canAdmin, mga, parseFr, byArrival, frDate,
   computeAlerts, lineStatus, escSummary, escMin, escTarget, COUNT_MAX_DAYS, transitLeft, escLots, nextExpiry, recovOf, LOT_STORE
 } from '../lib/helpers';
 import { downloadSheet, readSheet, parseImport } from '../lib/files';
@@ -19,10 +19,12 @@ import { openIsolateForm, openInvForm } from './controle';
 import { openDemEsc, openEnvoi, openDemEscForm } from './envois';
 import { openUrgentForm } from './urgences';
 import { openSortieForm } from './sorties';
+import { openPlanDetail } from './plan';
+import { openEvent } from './calendrier';
 import { isSerial, UnitsTable } from './roulant';
 import { openEtatForm } from './supervision';
 
-export const alertActs = () => ({ da: openDaForm, isolate: openIsolateForm, bc: openBc, sortie: openSortieForm, plan: id => openInvForm('', '', '', -1, id) });
+export const alertActs = () => ({ da: openDaForm, isolate: openIsolateForm, bc: openBc, sortie: openSortieForm, plan: id => openInvForm('', '', '', -1, id), plan_detail: openPlanDetail, event: openEvent });
 
 // =========================================================================
 // TABLEAU DE BORD (magasinier)
@@ -47,8 +49,8 @@ export function Dashboard() {
   if (dmp || envB) todo.push(['Prestataire', `${dmp} demande(s) à traiter • ${envB} envoi(s) en brouillon à confirmer`, 'transfert_prest']);
   const des = DEM_ESC.filter(d => d.status === 'Non traitée').length;
   if (des) todo.push(['Escales', `${des} demande(s) de dotation non traitée(s)`, 'dotation_escale']);
-  const urg = URGENTS.filter(u => u.status === 'En attente').length;
-  if (urg) todo.push(['Complément urgent', `${urg} demande(s) en attente de validation du responsable`, 'urgences']);
+  const urg = URGENTS.filter(u => u.status === 'Validé' && u.date === TODAY && !u.dem).length;
+  if (urg) todo.push(['Complément urgent', `${urg} consommation(s) DOT KK du jour sans demande de ravitaillement`, 'urgences']);
   const rec = RECOVERIES.filter(r => r.date === TODAY && r.status === 'Saisie').length;
   if (rec) todo.push(['Récupérations', `${rec} récupération(s) du jour à affecter aux dotations du ${TOMORROW}`, 'recuperations']);
   if (SUGGESTED.length) todo.push(['Comptage suggéré', `${SUGGESTED.length} contrôle(s) après sortie proposé(s)`, 'inventaire']);
@@ -96,7 +98,7 @@ export function Stocks() {
     on: () => openStockDetail(a.code, s), c: [
       <><ArtLabel code={a.code} /><div className="text-[10px] text-slate-500">{a.cat}{a.perishable ? ' • Périssable' : ''}{a.reuse ? ' • Réutilisable' : ''}</div></>,
       a.unit, fmt(a.stocks[s] || 0), fmt(a.blocked[s] || 0),
-      <span className={`font-bold ${s === 'M1' && !a.reuse && avail(a, s) <= a.minStock ? 'text-red-600' : 'text-slate-900'}`}>{fmt(avail(a, s))}</span>,
+      <span className={`font-bold ${s === 'PREST_ESD' && planZone(a) === 'sous' ? 'text-red-600' : 'text-slate-900'}`}>{fmt(avail(a, s))}</span>,
       fmt(transitTo(a.code, s)), ...(s === 'M1' ? [cover(a)] : []), fmt(a.pricePrev), fmt((a.stocks[s] || 0) * a.pricePrev)]
   }));
   return (
@@ -119,7 +121,7 @@ export function openStockDetail(code, s) {
     const mv = MOVEMENTS.filter(m => m.code === code && m.store === s);
     return (
       <>
-        <KV pairs={[['Enregistré', fmt(a.stocks[s] || 0) + ' ' + a.unit], ['Bloqué', fmt(a.blocked[s] || 0)], ['Disponible', fmt(avail(a, s))], ['En transit (entrant)', fmt(transitTo(code, s))], ['Dernier comptage', LAST_COUNT[s] || '—'], ['Unité / carton', `${a.unit} • ${a.packQty}/carton`], ['Couverture M1', cover(a)], ['PMP actuel', mga(a.price)], ['PMP au ' + VALO_DATE, mga(a.pricePrev)], ['Valeur', mga((a.stocks[s] || 0) * a.pricePrev)], ['Périssable', a.perishable ? 'Oui' : 'Non']]} />
+        <KV pairs={[['Enregistré', fmt(a.stocks[s] || 0) + ' ' + a.unit], ['Bloqué', fmt(a.blocked[s] || 0)], ['Disponible', fmt(avail(a, s))], ['En transit (entrant)', fmt(transitTo(code, s))], ['Dernier comptage', LAST_COUNT[s] || '—'], ['Unité / carton', `${a.unit} • ${a.packQty}/carton`], ['Couverture (ESD)', cover(a)], ['PMP actuel', mga(a.price)], ['PMP au ' + VALO_DATE, mga(a.pricePrev)], ['Valeur', mga((a.stocks[s] || 0) * a.pricePrev)], ['Périssable', a.perishable ? 'Oui' : 'Non']]} />
         {s === 'M1' && <><H3>Lots</H3><Table heads={['Lot', "Date d'entrée", 'Date de péremption', '>Quantité']} rows={[...a.lots].sort(byArrival).map(l => [<Mono>{l.lot}</Mono>, l.arrival, frDate(l.expiry), fmt(l.qty)])} /></>}
         {LOT_STORE(s) && <>
           <H3>Lots du magasin (ordre de sortie : récupérés, puis péremption la plus proche)</H3>
@@ -246,16 +248,16 @@ export function EscaleHome() {
   const lows = computeAlerts(alertActs()).filter(a => a.store === e);
   const pend = ENVOIS.filter(x => x.dest === e && x.status === 'En transit').length;
   const dem = DEM_ESC.filter(d => d.escale === e && d.status === 'Non traitée').length;
-  const urg = URGENTS.filter(u => u.escale === e && u.status === 'En attente').length;
+  const urg = URGENTS.filter(u => u.escale === e && u.status === 'Brouillon').length;
   return (
     <>
       <PageHead crumb="Escale › Espace escale" title={STORE(e).label} sub={`Dernier comptage / état : ${LAST_COUNT[e]}`}
-        actions={<><Btn k="pri" on={() => openDemEscForm()}>+ Demande de dotation</Btn><Btn on={() => openSortieForm()}>+ Sortie de stock</Btn><Btn k="red" on={() => openUrgentForm()}>+ Complément urgent</Btn></>} />
+        actions={<><Btn k="pri" on={() => openDemEscForm()}>+ Demande de dotation</Btn><Btn on={() => openSortieForm()}>+ Sortie de stock</Btn><Btn k="red" on={() => openUrgentForm()}>+ Rapport de complément urgent</Btn></>} />
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         <Kpi label="Envois à réceptionner" val={pend} sub="en transit vers l'escale" view="receptions_dest" color="text-blue-700" />
         <Kpi label="Demandes de dotation" val={dem} sub="non traitées par TNR" view="dotation_escale" color="text-amber-700" />
         <Kpi label="Sorties à confirmer" val={SORTIES.filter(x => x.store === e && x.status === 'À exécuter').length} sub="« à sortir » notifiées" view="sorties" color="text-amber-700" />
-        <Kpi label="Compléments urgents" val={urg} sub="en attente de validation" view="urgences" color="text-red-700" />
+        <Kpi label="Compléments urgents" val={urg} sub="rapport(s) DOT KK en brouillon" view="urgences" color="text-red-700" />
       </div>
       <Card title="Alertes stock de l'escale" extra={lows.length > 0 && <Mini on={() => openDemEscForm(true)}>Créer une demande de dotation</Mini>}><AlertList list={lows} /></Card>
       <Card title="Stock de l'escale"><EscStockTable list={[e]} /></Card>

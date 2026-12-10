@@ -1,7 +1,7 @@
 // Articles & lots, fournisseurs rattachés, fournisseurs & prestataires.
 import { useState } from 'react';
 import { state, refresh, openModal, closeModal, toast, done } from '../store';
-import { TODAY, ARTICLES, ESCALES, STORES_META, MOVEMENTS, ROULANT, PARTNERS, VALO_DATE, OFFERS, SUP_LINKS } from '../data/db';
+import { TODAY, ARTICLES, ESCALES, STORES_META, MOVEMENTS, ROULANT, PARTNERS, VALO_DATE, OFFERS, SUP_LINKS, FD_FAMS } from '../data/db';
 import { A, P, STORE, fmt, sum, avail, cover, transitTo, me, canAdmin, mga, byArrival, frDate, partnerHistory, parseFr } from '../lib/helpers';
 import { downloadCsv, downloadSheet, readSheet } from '../lib/files';
 import {
@@ -20,7 +20,7 @@ export function Articles() {
     <>
       <PageHead crumb="Stock › Article (Item) & Lot (Batch)" title="Articles & lots" sub="Une fiche par article (code unique vérifié à la création), unité de stock, conversion carton, lots distincts avec date d'entrée et date de péremption. Cliquez un article pour ouvrir sa fiche."
         actions={can && <><Btn on={openArticlesImport}>Création d'articles en masse (import)</Btn><Btn k="pri" on={() => openArticleForm()}>+ Nouvel article</Btn></>} />
-      <Table heads={['Code', 'Article', 'Famille', 'Unité', 'Périssable', 'Récupérable', 'Réutilisable', '>Sécurité', '>Pt commande', '>PMP (MGA)', 'Statut']}
+      <Table heads={['Code', 'Article', 'Famille', 'Unité', 'Périssable', 'Récupérable', 'Réutilisable', '>Sécurité ESD', '>Pt commande ESD', '>PMP (MGA)', 'Statut']}
         rows={ARTICLES.map(x => ({ on: () => openArticle(x.code), c: [<Mono>{x.code}</Mono>, x.name, x.cat, <>{x.unit}{x.packQty > 1 && <> <span className="text-slate-400">({x.packQty}/carton)</span></>}</>, x.perishable ? 'Oui' : 'Non', x.recup ? 'Oui' : 'Non', x.reuse ? (isSerial(x) ? 'Oui (par référence)' : 'Oui') : 'Non', fmt(x.minStock), fmt(x.cmdPoint), fmt(x.price), <Pill>{x.active ? 'Actif' : 'Inactif'}</Pill>] }))} />
     </>
   );
@@ -62,7 +62,7 @@ export function openArticle(code) {
   const a = A(code);
   openModal(`${a.code} — ${a.name}`, `${a.cat} • ${a.unit} (${a.packQty}/carton)`, () => (
     <>
-      <KV pairs={[['PMP actuel', mga(a.price)], ['PMP au ' + VALO_DATE, mga(a.pricePrev)], ['Stock de sécurité', fmt(a.minStock)], ['Point de commande', fmt(a.cmdPoint)], ['Conso. moyenne / jour', fmt(a.avgDaily)], ['Couverture M1', cover(a)], ['Périssable (date limite)', a.perishable ? 'Oui' : 'Non'], ['Récupérable', a.recup ? 'Oui' : 'Non'], ['Sous emballage', a.pack ? 'Oui' : 'Non'], ['Chaîne du froid', a.cold ? 'Oui' : 'Non'], ['Suivi', isSerial(a) ? 'Par référence (unité)' : isLinge(a) ? 'Quantité par état' : 'Quantité / lot'], ['Statut', <Pill>{a.active ? 'Actif' : 'Inactif'}</Pill>]]} />
+      <KV pairs={[['PMP actuel', mga(a.price)], ['PMP au ' + VALO_DATE, mga(a.pricePrev)], ['Stock de sécurité (ESD)', fmt(a.minStock)], ['Point de commande (ESD)', fmt(a.cmdPoint)], ['Conso. moyenne / jour (ESD)', fmt(a.avgDaily)], ['Couverture (ESD)', cover(a)], ['Périssable (date limite)', a.perishable ? 'Oui' : 'Non'], ['Récupérable', a.recup ? 'Oui' : 'Non'], ['Sous emballage', a.pack ? 'Oui' : 'Non'], ['Chaîne du froid', a.cold ? 'Oui' : 'Non'], ['Suivi', isSerial(a) ? 'Par référence (unité)' : isLinge(a) ? 'Quantité par état' : 'Quantité / lot'], ['Statut', <Pill>{a.active ? 'Actif' : 'Inactif'}</Pill>]]} />
       <SupBlock code={code} />
       {isSerial(a) && <>
         <H3>Unités et leur état ({ROULANT.filter(u => u.code === code).length})</H3>
@@ -84,13 +84,13 @@ export function openArticle(code) {
 function ArticleForm({ old, pre = {} }) {
   const a = old ? A(old) : null;
   const [v, bind] = useForm(a
-    ? { code: a.code, name: a.name, cat: a.cat, unit: a.unit, pack: a.packQty, avg: a.avgDaily, min: a.minStock, cmd: a.cmdPoint, per: a.perishable, reuse: a.reuse, recup: a.recup, pk: a.pack, cold: a.cold }
-    : { code: 'ART-095', name: 'Plateau petit-déjeuner éco', cat: 'Consommable', unit: 'Pièce', pack: 1, avg: 0, price: 0, min: 100, cmd: 200, per: false, reuse: false, recup: !!pre.recup, pk: false, cold: false });
+    ? { code: a.code, name: a.name, cat: a.cat, fam: String(a.fam || 1), unit: a.unit, pack: a.packQty, avg: a.avgDaily, min: a.minStock, cmd: a.cmdPoint, per: a.perishable, reuse: a.reuse, recup: a.recup, pk: a.pack, cold: a.cold }
+    : { code: 'ART-095', name: 'Plateau petit-déjeuner éco', cat: 'Consommable', fam: '1', unit: 'Pièce', pack: 1, avg: 0, price: 0, min: 100, cmd: 200, per: false, reuse: false, recup: !!pre.recup, pk: false, cold: false });
   const save = () => {
     const code = v.code.trim().toUpperCase(), name = v.name.trim();
     if (!code || !name) return toast('Code et désignation obligatoires.');
     if ((!old || code !== old) && ARTICLES.some(x => x.code === code)) return toast(`Le code ${code} existe déjà : utilisez la fiche existante.`);
-    const vals = { code, name, cat: v.cat, unit: v.unit.trim(), packQty: +v.pack || 1, avgDaily: +v.avg || 0, minStock: +v.min || 0, cmdPoint: +v.cmd || 0, perishable: v.per, reuse: v.reuse, recup: !!v.recup, pack: !!v.pk, cold: !!v.cold };
+    const vals = { code, name, cat: v.cat, fam: +v.fam || 0, unit: v.unit.trim(), packQty: +v.pack || 1, avgDaily: +v.avg || 0, minStock: +v.min || 0, cmdPoint: +v.cmd || 0, perishable: v.per, reuse: v.reuse, recup: !!v.recup, pack: !!v.pk, cold: !!v.cold };
     if (old) { a.history.unshift(`${TODAY} — Modifié par ${me()}${old !== code ? ` (code ${old} → ${code})` : ''}`); Object.assign(a, vals); }
     else { const pr = +v.price || 0, esc0 = {}; ESCALES.forEach(e => esc0[e] = { min: 0, target: 0 }); ARTICLES.push({ ...vals, price: pr, pricePrev: pr, esc: esc0, active: true, prestMin: 0, stocks: {}, blocked: {}, hold: {}, recov: {}, lots: [], history: [`${TODAY} — Création par ${me()}`] }); }
     if (state.view !== 'recuperables') openArticle(code); else closeModal();
@@ -101,13 +101,14 @@ function ArticleForm({ old, pre = {} }) {
       <Grid>
         <Field label="Code"><Input {...bind('code')} /></Field>
         <Field label="Désignation"><Input {...bind('name')} /></Field>
-        <Field label="Famille"><Select {...bind('cat')} opts={['Consommable', 'Boisson', 'Lingerie', 'Matériel roulant']} /></Field>
+        <Field label="Catégorie"><Select {...bind('cat')} opts={['Consommable', 'Boisson', 'Matériel', 'Lingerie', 'Matériel roulant']} /></Field>
+        <Field label="Famille de la fiche de dotation"><Select {...bind('fam')} opts={FD_FAMS.map((x, i) => [String(i), x || '—']).slice(1)} /></Field>
         <Field label="Unité de stock"><Input {...bind('unit')} /></Field>
         <Field label="Pièces par carton (conversion validée)"><Input type="number" {...bind('pack')} /></Field>
-        <Field label="Consommation moyenne / jour"><Input type="number" {...bind('avg')} /></Field>
+        <Field label="Consommation moyenne / jour (ESD)"><Input type="number" {...bind('avg')} /></Field>
         {!a && <Field label="Prix unitaire initial (MGA)"><Input type="number" {...bind('price')} /></Field>}
-        <Field label="Stock de sécurité"><Input type="number" {...bind('min')} /></Field>
-        <Field label="Point de commande"><Input type="number" {...bind('cmd')} /></Field>
+        <Field label="Stock de sécurité (ESD)"><Input type="number" {...bind('min')} /></Field>
+        <Field label="Point de commande (ESD)"><Input type="number" {...bind('cmd')} /></Field>
         <Check checked={v.per} onChange={bind('per').onChange}>Périssable (lot + date de péremption)</Check>
         <Check checked={v.reuse} onChange={bind('reuse').onChange}>Réutilisable (matériel roulant / linge)</Check>
       </Grid>

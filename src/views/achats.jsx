@@ -68,7 +68,7 @@ function DaForm({ code, editId }) {
   const a = code ? A(code) : null, ed = editId ? DAS.find(x => x.id === editId) : null, auto = isResp() && !selfBlocked(meName());
   const cols = ART_QTY();
   const [wanted, setWanted] = useState(ed ? ed.wanted : addDays(TODAY, 10));
-  const [lines, setLines, read] = useLines(cols, ed ? ed.lines : a ? [{ code: a.code, qty: Math.max(a.cmdPoint * 2 - avail(a, 'M1'), a.minStock) }] : [{}]);
+  const [lines, setLines, read] = useLines(cols, ed ? ed.lines : a ? [{ code: a.code, qty: Math.max(a.cmdPoint * 2 - avail(a, 'PREST_ESD') - avail(a, 'M1'), a.minStock) }] : [{}]);
   // Pendant une délégation, le suppléant ne valide pas sa propre demande (sauf accès temporaire)
   const submit = draft => {
     const ls = read().filter(l => l.qty > 0);

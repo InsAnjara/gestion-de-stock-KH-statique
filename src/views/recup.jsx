@@ -77,7 +77,7 @@ const newRow = (code, site, ch, l = {}) => ({ code, ch: ch || 0, used: l.used ??
 
 function RecoveryForm({ r, site, f, fl, dot }) {
   const ch = c => qtyIn(dot, c), L = loadFlight(f), fixed = ['pab_recup', 'escale'].includes(state.role) || !!r;
-  const lq = r ? 0 : ch('ART-051');
+  const lq = 0; // v6.0 : le linge n'est plus suivi vol par vol
   const [rows, setRows] = useState(() => (r && r.lines.length ? r.lines : RECUP_CODES().filter(c => ch(c) > 0).map(c => ({ code: c }))).map(l => newRow(l.code, site, l.ch ?? ch(l.code), l)));
   const [units, setUnits] = useState(() => r ? [] : ROULANT.filter(u => u.flight === L.id).map(u => ({ ref: u.ref, st: 'En maintenance' })));
   const loadedN = units.length;
@@ -179,14 +179,14 @@ function RecoveryForm({ r, site, f, fl, dot }) {
           <UnitPicker pool={ROULANT.filter(u => u.state !== 'Manquant' && u.store !== 'TRANSIT').map(u => u.ref)} value={units} onChange={setUnits} withState states={['En maintenance', 'Utilisable', 'En réparation', 'Manquant']} stDefault="En maintenance"
             hint={loadedN ? `${loadedN} unité(s) chargée(s) sur la rotation, ajoutées automatiquement` : 'aucune unité enregistrée à bord : cherchez les références revenues'} />
         </div>
-        <H3>Linge revenu</H3>
+        <div className="hidden"><H3>Linge revenu</H3>
         <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 items-end">
           <Field label="Chargé"><Static>{lq ? `${lq} ${A('ART-051').unit}` : 'non chargé'}</Static></Field>
           <Field label="Utilisable"><Input type="number" value={lg.ok} onChange={x => setLg(s => ({ ...s, ok: x }))} /></Field>
           <Field label="En lavage"><Input type="number" value={lg.wash} onChange={x => setLg(s => ({ ...s, wash: x }))} /></Field>
           <Field label="En réparation"><Input type="number" value={lg.rep} onChange={x => setLg(s => ({ ...s, rep: x }))} /></Field>
           <div className="text-[11px] text-slate-500">{lq ? 'Manquant = chargé − (utilisable + lavage + réparation)' : ''}</div>
-        </div>
+        </div></div>
       </>}
       <Foot><Btn k="pri" on={submit}>Valider le contrôle & enregistrer</Btn></Foot>
     </>

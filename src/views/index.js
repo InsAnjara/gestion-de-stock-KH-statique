@@ -13,6 +13,8 @@ import { Calendrier } from './calendrier';
 import { Perimes, Inventaire, Mouvements } from './controle';
 import { Pertes, Rapprochement, Comptes } from './supervision';
 import { Tdb } from './tdb';
+import { Sofitrans } from './sofitrans';
+import { Plombs, RapportRoul } from './plombs';
 
 export const VIEWS = {
   dashboard: Dashboard, stocks: Stocks, stocks_escales: StocksEscales, escale_home: EscaleHome,
@@ -22,5 +24,5 @@ export const VIEWS = {
   vols: Vols, recuperations: Recuperations, recuperables: Recuperables, param_dot: ParamDot, calendrier: Calendrier,
   perimes: Perimes, inventaire: Inventaire, mouvements: Mouvements,
   pertes: Pertes, rapprochement: Rapprochement, comptes: Comptes,
-  tdb: Tdb
+  tdb: Tdb, sofitrans: Sofitrans, plombs: Plombs, rapport_roul: RapportRoul
 };

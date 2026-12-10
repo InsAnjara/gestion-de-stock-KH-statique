@@ -2,14 +2,13 @@
 import { useState } from 'react';
 import { state, openModal, closeModal, toast, done, tabOf, refresh } from '../store';
 import {
-  TODAY, TOMORROW, WEEK, DAY_NAMES, ENVOIS, REQ_PREST, DEM_ESC, FLIGHTS, ARTICLES, SUGGESTED, NOTIFS, URGENTS, LAST_COUNT,
+  TODAY, TOMORROW, WEEK, DAY_NAMES, ENVOIS, REQ_PREST, DEM_ESC, FLIGHTS, ARTICLES, SUGGESTED, NOTIFS, URGENTS, LAST_COUNT, ESCALES,
   rotRoute, rotLegs, orig, dest
 } from '../data/db';
 import {
   A, STORE, fmt, sum, avail, me, meName, isMag, isResp, isTNR, isCreator, parseFr, now, newId, addStock, takeStock, logMove, firstLot, frDate,
-  transitLeft, transitTo, escMin, escTarget, myStores, m1Frozen, frozenMsg, lotExpiry, deleteDraft, mySite, isPast, takeFromLot
+  transitLeft, transitTo, escMin, escTarget, myStores, m1Frozen, frozenMsg, lotExpiry, deleteDraft, mySite, isPast, takeFromLot, can, byArrival, escLots
 } from '../lib/helpers';
-import { EnvLots, envBlocks, lotPicks } from '../components/lots';
 import { downloadCsv, downloadSheet, readSheet, parseImport } from '../lib/files';
 import {
   PageHead, Table, Btn, Mini, Pill, Mono, ArtLabel, LinesTxt, KV, VTabs, Tabs, Field, Input, Select, FileInput, Foot, Actions, H3, Box, Danger,
@@ -34,43 +33,59 @@ function envoiInit(ctx) {
   const d = (kind === 'PREST' ? REQ_PREST : DEM_ESC).find(x => x.id === srcId);
   return { env, dest: kind === 'PREST' ? d.store : d.escale, motif: `${kind === 'PREST' ? 'Demande prestataire' : 'Demande escale'} ${d.id}`, lines: d.lines.map(l => ({ code: l.code, qty: l.qty, lot: firstLot(l.code) })) };
 }
+// lot qui part : un seul lot par article au prestataire et aux escales (récupérés d'abord, puis péremption la plus proche) ; M1 : lot le plus ancien
+const srcLot = (a, s) => s === 'M1' ? (a.lots.filter(l => l.qty > 0).sort(byArrival)[0] || null) : (escLots(a, s)[0] || null);
+function splitByLot(a, s, q) {
+  const out = []; let left = q;
+  (s === 'M1' ? a.lots.filter(l => l.qty > 0).sort(byArrival).map(l => ({ ...l, rec: false })) : escLots(a, s)).forEach(l => { if (!left) return; const t = Math.min(left, l.qty); if (t > 0) { out.push({ code: a.code, qty: t, lot: l.lot, exp: l.expiry || '', ...(l.rec ? { rec: true } : {}) }); left -= t; } });
+  if (left) out.push({ code: a.code, qty: left, lot: '', exp: '' });
+  return out;
+}
 function EnvoiForm({ ctx, init }) {
   const { kind } = ctx, { env, dest: to, motif } = init;
   const flights = FLIGHTS.filter(f => (f.date === TOMORROW || (f.date === TODAY && f.dep > '14:30')) && f.load && rotRoute(f).includes(to)).map(f => `${f.num} du ${f.date} (${rotRoute(f)})`);
   const confirmStep = kind === 'PREST' && env && env.status === 'Brouillon';
-  const withRefs = confirmStep || kind === 'ESCALE', byLot = kind === 'ESCALE';
-  const cols = [{ k: 'code', type: 'art', span: 5, label: 'Article', lot: true }, { k: 'qty', span: 2, label: confirmStep ? 'Qté envoyée' : 'Qté prévue' }, { k: 'lot', type: 'lot', span: 4, label: 'Lot (entrée / péremption)' }];
+  const byLot = kind === 'ESCALE', chooser = isResp() || can('env_source');
+  const [from, setFrom] = useState(kind === 'ESCALE' ? (env && env.from) || 'PREST_ESD' : 'M1');
+  const esc2 = ESCALES.includes(from), withRefs = confirmStep || (kind === 'ESCALE' && from === 'M1');
+  const cols = byLot ? ART_QTY() : [{ k: 'code', type: 'art', span: 5, label: 'Article', lot: true }, { k: 'qty', span: 2, label: confirmStep ? 'Qté envoyée' : 'Qté prévue' }, { k: 'lot', type: 'lot', span: 4, label: 'Lot (entrée / péremption)' }];
   const [lines, setLines, read] = useLines(cols, init.lines);
   const fOpts = flights.length ? flights : ['À préciser par le fret'];
   const [flight, setFlight] = useState(fOpts[0]);
+  const [flightTxt, setFlightTxt] = useState('');
   const [refs, setRefs] = useState([]);
-  const [blocks, setBlocks] = useState(() => byLot ? envBlocks(init.lines) : []);
+  const srcOpts = [['PREST_ESD', 'Magasin du prestataire ESD (Sofitrans) — par défaut'], ['M1', 'Magasin central TNR (M1)'], ...ESCALES.filter(x => x !== to && x !== 'TNR').map(x => [x, `Escale ${x} (transfert entre escales)`])];
   const save = confirm => {
-    let ls;
-    if (byLot) { ls = []; for (const b of blocks) { const r = lotPicks(b.code, 'M1', b.v); if (r.err) return toast(r.err); ls.push(...r.picks); } }
-    else ls = read().filter(l => l.qty > 0);
-    if (!ls.length) return toast(byLot ? 'Saisissez une quantité sur au moins un lot.' : 'Ajoutez au moins un article.');
-    if (confirm && m1Frozen()) return toast(frozenMsg());
-    if (confirm) { const tot = {}; ls.forEach(l => tot[l.code] = (tot[l.code] || 0) + l.qty); for (const [c, q] of Object.entries(tot)) { const a = A(c); if (q > avail(a, 'M1')) return toast(`${a.name} : ${q} au total, supérieur au disponible M1 (${avail(a, 'M1')}). Vérifiez la situation.`); } }
+    let ls = read().filter(l => l.qty > 0);
+    if (!ls.length) return toast('Ajoutez au moins un article.');
+    if (confirm && m1Frozen(from)) return toast(frozenMsg());
+    if (confirm) { const tot = {}; ls.forEach(l => tot[l.code] = (tot[l.code] || 0) + l.qty); for (const [c, q] of Object.entries(tot)) { const a = A(c); if (q > avail(a, from)) return toast(`${a.name} : ${q} au total, supérieur au disponible ${STORE(from).short} (${avail(a, from)}). ${byLot ? 'Choisissez une autre source ou réduisez la quantité.' : 'Vérifiez la situation.'}`); } }
+    if (byLot) { const tot = {}; ls.forEach(l => tot[l.code] = (tot[l.code] || 0) + l.qty); ls = Object.entries(tot).flatMap(([c, q]) => splitByLot(A(c), from, q)); }
     let e = ctx.envId ? ENVOIS.find(x => x.id === ctx.envId) : null;
     const isNew = !e;
-    if (isNew) e = { id: newId('ENV'), kind, dest: to, src: ctx.srcId || '', parent: ctx.parentId || '', date: now(), motif, createdBy: meName(), lines: [] };
-    const nl = ls.map(l => ({ code: l.code, qty: l.qty, lot: l.lot, ...(l.rec ? { rec: true } : {}) }));
+    if (isNew) e = { id: newId('ENV'), kind, from, dest: to, src: ctx.srcId || '', parent: ctx.parentId || '', date: now(), motif, createdBy: meName(), lines: [] };
+    const nl = ls.map(l => ({ code: l.code, qty: l.qty, lot: l.lot, ...(l.exp ? { exp: l.exp } : {}), ...(l.rec ? { rec: true } : {}) }));
     // références vérifiées avant toute écriture : une erreur ne laisse pas d'envoi à moitié créé
-    if (confirm) { const err = assignEnvRefs(e, nl, refs.map(x => x.ref)); if (err) return toast(err); }
+    if (confirm && from === 'M1') { const err = assignEnvRefs(e, nl, refs.map(x => x.ref)); if (err) return toast(err); }
     if (isNew) ENVOIS.unshift(e);
     e.lines = nl;
-    e.status = confirm ? 'En transit' : 'Brouillon';
-    if (kind === 'ESCALE') e.flight = flight;
+    e.status = confirm ? (esc2 ? 'À préparer (escale source)' : 'En transit') : 'Brouillon';
+    if (kind === 'ESCALE') e.flight = esc2 ? flightTxt.trim() || 'À communiquer par le service extérieur' : flight;
     if (ctx.srcId) { const d = (kind === 'PREST' ? REQ_PREST : DEM_ESC).find(x => x.id === ctx.srcId); d.status = 'Traitée'; d.env = e.id; }
+    if (confirm && esc2) {
+      e.validatedBy = me();
+      NOTIFS.unshift({ to: from, date: now(), text: `À préparer : transfert ${e.id} vers l'escale ${e.dest} (${e.lines.map(l => `${l.qty} × ${A(l.code).name}`).join(', ')}) validé par le magasin central. Vol : ${e.flight}. Confirmez la remise au fret dans « Transferts entre escales ».` });
+      NOTIFS.unshift({ to: e.dest, date: now(), text: `Transfert ${e.id} annoncé depuis l'escale ${from} (vol : ${e.flight}). Réception à saisir à l'arrivée.` });
+      return done(`${e.id} validé : l'escale ${from} est notifiée pour préparer l'envoi.`);
+    }
     if (confirm) {
       e.date = now(); e.sentBy = me();
       ls.forEach(l => {
         const a = A(l.code);
-        if (byLot) takeFromLot(a, 'M1', l.lot, l.rec, l.qty);
-        else { takeStock(a, 'M1', l.qty); const lt = a.lots.find(x => x.lot === l.lot); if (lt) lt.qty = Math.max(0, lt.qty - l.qty); }
-        logMove(e.id, `${e.kind === 'PREST' ? 'Livraison prestataire' : 'Dotation escale'} → ${STORE(e.dest).short} (en transit)`, l.code, 'M1', -l.qty);
-        if (!SUGGESTED.some(s => s.code === l.code)) SUGGESTED.push({ code: l.code, store: 'M1', ref: e.id, date: TODAY });
+        if (byLot && l.lot) takeFromLot(a, from, l.lot, l.rec, l.qty);
+        else { takeStock(a, from, l.qty); const lt = a.lots.find(x => x.lot === l.lot); if (lt && from === 'M1') lt.qty = Math.max(0, lt.qty - l.qty); }
+        logMove(e.id, `${e.kind === 'PREST' ? 'Livraison prestataire' : 'Dotation escale'} → ${STORE(e.dest).short} (en transit)`, l.code, from, -l.qty);
+        if (!SUGGESTED.some(s => s.code === l.code)) SUGGESTED.push({ code: l.code, store: from, ref: e.id, date: TODAY });
       });
       NOTIFS.unshift(e.kind === 'ESCALE'
         ? { to: e.dest, date: now(), text: `${e.src ? 'Demande ' + e.src + ' traitée : ' : ''}envoi ${e.id} mis à bord du vol ${e.flight} (fret). Courriel automatique envoyé à l'escale.` }
@@ -80,19 +95,29 @@ function EnvoiForm({ ctx, init }) {
     if (confirm && e.kind === 'ESCALE') openBordereau(e.id);
     toast(confirm ? `${e.id} : articles en transit vers ${STORE(e.dest).short}. Suggestion : lancer un comptage « contrôle après sortie ».` : `${e.id} enregistré en brouillon.`);
   };
-  const hasSerial = (byLot ? blocks : lines).some(l => l.code && A(l.code) && isSerial(A(l.code)));
+  const hasSerial = lines.some(l => l.code && A(l.code) && isSerial(A(l.code)));
+  const cur = lines.filter(l => l.code && A(l.code));
   return (
     <>
       <Stepper steps={kind === 'PREST' ? STEPS_PREST : STEPS_ESC} cur={kind === 'PREST' ? (confirmStep ? 2 : 1) : 2} />
       <Box>Formulaire prérempli depuis la demande, modifiable. {kind === 'PREST' ? (confirmStep ? 'Saisissez les quantités réellement remises et le lot : le stock M1 diminue et les articles passent en transit.' : 'Enregistrez le brouillon, puis confirmez les quantités réellement envoyées.') : "Après validation, le bordereau est généré pour le fret et l'escale est notifiée."}</Box>
-      {kind === 'ESCALE' && <div className="grid sm:grid-cols-2 gap-3"><Field label="Vol de mise à bord (fret)"><Select value={flight} onChange={setFlight} opts={fOpts} /></Field></div>}
+      {kind === 'ESCALE' && <>
+        <div className="grid sm:grid-cols-2 gap-3">
+          <Field label="Source de l'envoi">{chooser ? <Select value={from} onChange={setFrom} opts={srcOpts} /> : <div className={`${INP} bg-slate-100`}>{STORE(from).label}</div>}</Field>
+          {esc2 ? <Field label="Vol (information reçue du service extérieur)"><Input value={flightTxt} onChange={setFlightTxt} placeholder="À communiquer par le service extérieur" /></Field>
+            : <Field label="Vol de mise à bord (fret)"><Select value={flight} onChange={setFlight} opts={fOpts} /></Field>}
+        </div>
+        <Box className="text-[11px]">{esc2 ? `Transfert de l'escale ${from} vers ${to} : ${from} reçoit une notification pour préparer l'envoi ; son stock diminue quand elle confirme la remise au fret. ${to} saisit ce qu'elle reçoit et le magasin central valide la réception.`
+          : `Les articles partent par défaut du magasin du prestataire ESD, qui n'a qu'un lot par article : l'envoi prend une partie de ce lot et l'escale garde sa date de péremption.${chooser ? " En cas d'imprévu, choisissez une autre source." : ' Seul le responsable du magasin peut choisir une autre source.'}`}</Box>
+        {cur.length > 0 && <Table heads={['Article', '>Demandé', `>Disponible ${STORE(from).short}`, 'Lot qui partira (péremption)']} rows={cur.map(l => { const a = A(l.code), lt = srcLot(a, from), q = Number(l.qty) || 0; return [<ArtLabel code={l.code} />, fmt(q), <span className={avail(a, from) < q ? 'text-red-600 font-bold' : ''}>{fmt(avail(a, from))}</span>, lt ? (lt.rec ? `${lt.lot} · récupérés (sortent en premier)` : `${lt.lot} · ${frDate(lt.expiry)}`) : '—']; })} />}
+      </>}
       {withRefs && hasSerial && (
         <div className="p-3 rounded-lg border border-slate-200 bg-slate-50 space-y-1.5">
           <div className="font-semibold">Matériel roulant envoyé (références)</div>
           <UnitPicker pool={envPool()} value={refs} onChange={setRefs} hint="si vide, les chariots utilisables du M1 sont attribués automatiquement" />
         </div>
       )}
-      {byLot ? <EnvLots blocks={blocks} setBlocks={setBlocks} /> : <LineEditor cols={cols} rows={lines} setRows={setLines} />}
+      <LineEditor cols={cols} rows={lines} setRows={setLines} />
       <Foot>
         {kind === 'PREST' && (!env || env.status === 'Brouillon') && <Btn k={env ? 'sec' : 'pri'} on={() => save(false)}>Enregistrer en brouillon</Btn>}
         {(kind === 'ESCALE' || env) && <Btn k="pri" on={() => save(true)}>{kind === 'PREST' ? 'Confirmer les quantités envoyées' : 'Valider & générer le bordereau'}</Btn>}
@@ -103,7 +128,7 @@ function EnvoiForm({ ctx, init }) {
 export function openEnvoiForm(ctx) {
   const init = envoiInit(ctx), { env } = init;
   openModal(env ? `Confirmer les quantités envoyées — ${env.id}` : ctx.kind === 'PREST' ? 'Nouvel envoi vers le prestataire' : "Bordereau d'envoi vers l'escale",
-    `Magasin central TNR (M1) → ${STORE(init.dest).label} • ${init.motif}`, () => <EnvoiForm ctx={ctx} init={init} />);
+    `${ctx.kind === 'ESCALE' ? 'Source au choix' : STORE('M1').label} → ${STORE(init.dest).label} • ${init.motif}`, () => <EnvoiForm ctx={ctx} init={init} />);
 }
 function openBordereau(id) {
   const e = ENVOIS.find(x => x.id === id);
@@ -125,7 +150,7 @@ function openBordereau(id) {
 }
 export function openEnvoi(id) {
   const e = ENVOIS.find(x => x.id === id);
-  openModal(`Envoi ${e.id}`, `${e.kind === 'PREST' ? 'Livraison prestataire' : 'Dotation escale'} • Magasin central → ${STORE(e.dest).label}`, () => {
+  openModal(`Envoi ${e.id}`, `${e.kind === 'PREST' ? 'Livraison prestataire' : ESCALES.includes(e.from) ? 'Transfert entre escales' : 'Dotation escale'} • ${STORE(e.from || 'M1').label} → ${STORE(e.dest).label}`, () => {
     const recv = e.lines.some(l => l.received !== undefined), children = ENVOIS.filter(x => x.parent === id);
     const showSent = isMag() || recv; // le destinataire ne voit pas les quantités tant qu'il n'a pas saisi sa réception
     const steps = e.kind === 'PREST' ? STEPS_PREST : STEPS_ESC;
@@ -141,7 +166,10 @@ export function openEnvoi(id) {
         {units.length > 0 && <><H3>Chariots (références)</H3><UnitsTable list={units} /></>}
         {e.receptions && e.receptions.length > 0 && <><H3>Saisies de réception</H3><Table heads={['Le', 'Par', 'Type', 'Détail']} rows={e.receptions.map(r => [r.date, r.by, r.complement ? 'Réception complémentaire' : 'Réception', r.detail])} /></>}
         {children.length > 0 && <><H3>Livraisons de remplacement rattachées</H3><Table heads={['Envoi', 'Date', 'Statut']} rows={children.map(c => ({ on: () => openEnvoi(c.id), c: [<Mono>{c.id}</Mono>, c.date, <Pill>{c.status}</Pill>] }))} /></>}
+        {e.pendingRec && <Box className="bg-amber-50 border-amber-200 text-amber-900">Réception saisie par {e.pendingRec.by} le {e.pendingRec.at} : {e.pendingRec.idx.map(i => `${A(e.lines[i].code).name} reçu ${e.pendingRec.vals[i].rec}${e.pendingRec.vals[i].ref ? `, refusé ${e.pendingRec.vals[i].ref}` : ''}`).join(' • ')}. À valider par le magasin central.</Box>}
         <Actions>
+          {e.pendingRec && isMag() && <Btn k="ok" on={() => validateEscRec(id)}>Valider la réception</Btn>}
+          {e.status === 'À préparer (escale source)' && state.role === 'escale' && state.escale === e.from && <Btn k="pri" on={() => confirmEscTransfer(id)}>Confirmer la remise au fret</Btn>}
           {isResp() && e.kind === 'ESCALE' && ['En transit', 'Partiellement reçu'].includes(e.status) && <Btn k="pri" on={() => openRespReception(id)}>Importer la réception de l'escale</Btn>}
           {e.status === 'Brouillon' && isCreator(e) && <Btn k="red" on={() => deleteDraft('envoi', id)}>Supprimer le brouillon</Btn>}
           <Btn on={() => exportEnvoi(id)}>Exporter le transfert (CSV)</Btn>
@@ -184,8 +212,8 @@ function envoiActions(e) {
   return '';
 }
 const EnvoiTable = ({ list }) => (
-  <Table heads={['Envoi', 'Destination', 'Date', 'Origine', 'Articles', 'Statut', '']}
-    rows={list.map(e => ({ on: () => openEnvoi(e.id), c: [<Mono>{e.id}</Mono>, STORE(e.dest).short, e.date, e.parent ? `Remplacement de ${e.parent}` : e.src || '—',
+  <Table heads={['Envoi', 'Source', 'Destination', 'Date', 'Origine', 'Articles', 'Statut', '']}
+    rows={list.map(e => ({ on: () => openEnvoi(e.id), c: [<Mono>{e.id}</Mono>, STORE(e.from || 'M1').short, STORE(e.dest).short, e.date, e.parent ? `Remplacement de ${e.parent}` : e.src || '—',
       isMag() ? <LinesTxt lines={e.lines} /> : e.lines.map((l, i) => <div key={i}>{A(l.code).name}</div>), <Pill>{e.status}</Pill>, envoiActions(e)] }))} />
 );
 
@@ -262,13 +290,13 @@ export function VolsEscale() {
   return (
     <>
       <PageHead crumb="Prestations à bord › Vol" title={recup ? `Programme des vols — site ${e}` : `Programme des vols — escale ${e}`}
-        sub={recup ? "Vols arrivant sur le site : « Récupération » ouvre la saisie des articles récupérés. Les avions reviennent toujours à TNR : en escale, la récupération est une exception, faite directement par l'intervenant." : "Vols qui desservent l'escale (programme de l'API, rotations reconstituées). Le chef d'escale du vol au départ de son escale peut demander un complément urgent : le magasin central le valide et choisit les sources."} />
+        sub={recup ? "Vols arrivant sur le site : « Récupération » ouvre la saisie des articles récupérés. Les avions reviennent toujours à TNR : en escale, la récupération est une exception, faite directement par l'intervenant." : "Vols qui desservent l'escale (programme de l'API, rotations reconstituées). Le chef d'escale déclare la consommation de son stock DOT KK pendant un imprévu sur un vol au départ de son escale (« Complément urgent (DOT KK) »)."} />
       <div className="frappe-card p-3"><Tabs items={WEEK.map((w, i) => [w, `${DAY_NAMES[i]} ${w.slice(0, 5)}`])} active={d} onPick={k => { state.escVolDate = k; refresh(); }} /></div>
-      <Table heads={['Vol', 'Trajet', 'Départ', 'Appareil', 'Type', 'Tranche', '>Passagers', 'Rotation', 'Compléments urgents', '']} empty="Aucun vol ce jour pour ce site."
+      <Table heads={['Vol', 'Trajet', 'Départ', 'Appareil', 'Type', 'Plage', '>Passagers', 'Rotation', 'Compléments urgents', '']} empty="Aucun vol ce jour pour ce site."
         rows={list.map(f => {
           const urg = URGENTS.filter(u => u.flightId === f.id), arrivedToday = dest(f) === e && isPast(f) && f.date === TODAY;
           const act = recup ? (arrivedToday ? recBtn(f) : '')
-            : orig(f) === e ? (isPast(f) ? muted('vol parti') : <Btn k="red" on={() => openUrgentForm(f.id)}>Complément urgent</Btn>)
+            : orig(f) === e && !isTNR() ? <Btn k="red" on={() => openUrgentForm(f.id)}>Complément urgent (DOT KK)</Btn>
             : arrivedToday && !isTNR() ? recBtn(f) : muted('arrivée');
           return [<Mono>{f.num}</Mono>, f.route, f.dep, <>{f.ac} <span className="text-[10px] text-slate-400">{f.reg}</span></>, f.type, f.service, f.pax,
             <>{rotRoute(f)}<div className="text-[10px] text-slate-500">étape {f.leg}/{rotLegs(f).length}</div></>,
@@ -286,19 +314,22 @@ export function DotationEscale() {
     rows={list.map(d => ({ on: () => openDemEsc(d.id), c: [<Mono>{d.id}</Mono>, d.escale, d.date, <Pill>{d.urgency}</Pill>, d.motif, <LinesTxt lines={d.lines} />, <Pill>{d.status}</Pill>, isMag() && d.status === 'Non traitée' ? <Mini on={() => openDemEsc(d.id)}>Traiter</Mini> : ''] }))} />;
   if (state.role === 'escale') {
     const mine = DEM_ESC.filter(d => d.escale === state.escale), t = tabOf(v, 'cours');
-    const cours = mine.filter(d => d.status === 'Non traitée'), hist = mine.filter(d => d.status !== 'Non traitée');
+    const cours = mine.filter(d => d.status === 'Non traitée'), hist = mine.filter(d => d.status !== 'Non traitée'), trs = ENVOIS.filter(x => ESCALES.includes(x.from) && (x.from === state.escale || x.dest === state.escale));
+    const prep = x => x.status === 'À préparer (escale source)' && x.from === state.escale;
     return (
       <>
         <PageHead crumb="Stock › Demande de transfert (Material Request)" title={`Demandes de dotation — ${state.escale}`} sub="Suite à une alerte de stock de l'escale, le chef d'escale envoie une demande au magasin central."
           actions={<Btn k="pri" on={() => openDemEscForm()}>+ Nouvelle demande de dotation</Btn>} />
-        <VTabs v={v} cur={t} items={[['cours', 'En attente du magasin central', cours.length], ['hist', 'Traitées', hist.length]]} />
-        {demT(t === 'cours' ? cours : hist)}
+        <VTabs v={v} cur={t} items={[['cours', 'En attente du magasin central', cours.length], ['hist', 'Traitées', hist.length], ['trs', 'Transferts entre escales', trs.filter(prep).length]]} />
+        {t === 'trs' ? <Table heads={['Transfert', 'Sens', 'Vol (information reçue)', 'Articles', 'Statut', '']} empty="Aucun transfert entre escales."
+          rows={trs.map(x => ({ on: () => openEnvoi(x.id), c: [<Mono>{x.id}</Mono>, x.from === state.escale ? `Départ vers ${x.dest}` : `Arrivée de ${x.from}`, x.flight || '—', <LinesTxt lines={x.lines} />, <Pill>{x.status}</Pill>, prep(x) ? <Mini on={() => confirmEscTransfer(x.id)}>Confirmer la remise au fret</Mini> : ''] }))} />
+          : demT(t === 'cours' ? cours : hist)}
       </>
     );
   }
   const t = tabOf(v, 'todo');
   const todo = DEM_ESC.filter(d => d.status === 'Non traitée').sort((a, b) => URG_RANK[a.urgency] - URG_RANK[b.urgency] || parseFr(a.date) - parseFr(b.date) || a.date.localeCompare(b.date));
-  const envs = ENVOIS.filter(e => e.kind === 'ESCALE'), cours = envs.filter(e => ['Brouillon', 'En transit', 'Partiellement reçu'].includes(e.status)), hist = envs.filter(e => !cours.includes(e));
+  const envs = ENVOIS.filter(e => e.kind === 'ESCALE'), cours = envs.filter(e => ['Brouillon', 'En transit', 'Partiellement reçu', 'À préparer (escale source)', 'Reçu — à valider par le magasin central'].includes(e.status)), hist = envs.filter(e => !cours.includes(e));
   return (
     <>
       <PageHead crumb="Stock › Demande de transfert · Écriture de stock (Stock Entry — Material Transfer)" title="Dotations vers les escales" sub="« À traiter » : demandes triées par urgence puis par date ; ouvrir une demande affiche son contenu et le stock de l'escale, puis permet de créer le bordereau. « En cours » : envois en transit ou partiellement reçus." />
@@ -319,17 +350,18 @@ export function openDemEsc(id) {
     </>
   ));
 }
-function DemEscForm({ fromAlerts, editId }) {
-  const e = state.escale, cols = ART_QTY(), ed = editId ? DEM_ESC.find(x => x.id === editId) : null;
-  const pre = ed ? ed.lines : fromAlerts ? ARTICLES.filter(a => escMin(a, e) && avail(a, e) < escMin(a, e)).map(a => ({ code: a.code, qty: Math.max(0, escTarget(a, e) - avail(a, e) - transitTo(a.code, e)) })).filter(l => l.qty > 0) : [{}];
-  const [v, bind] = useForm({ urg: ed ? ed.urgency : 'Normale', motif: ed ? ed.motif : fromAlerts ? 'Alerte stock bas' : 'Dotation mensuelle' });
+function DemEscForm({ fromAlerts, editId, urgId }) {
+  const e = state.escale, cols = ART_QTY(), ed = editId ? DEM_ESC.find(x => x.id === editId) : null, ug = urgId ? URGENTS.find(x => x.id === urgId) : null;
+  const pre = ed ? ed.lines : ug ? ug.lines.map(l => ({ code: l.code, qty: l.qty })) : fromAlerts ? ARTICLES.filter(a => escMin(a, e) && avail(a, e) < escMin(a, e)).map(a => ({ code: a.code, qty: Math.max(0, escTarget(a, e) - avail(a, e) - transitTo(a.code, e)) })).filter(l => l.qty > 0) : [{}];
+  const [v, bind] = useForm({ urg: ed ? ed.urgency : 'Normale', motif: ed ? ed.motif : ug ? `Ravitaillement DOT KK après le complément urgent ${ug.id} (${ug.motif})` : fromAlerts ? 'Alerte stock bas' : 'Dotation mensuelle' });
   const [lines, setLines, read] = useLines(cols, pre);
   const submit = () => {
     const ls = read().filter(l => l.qty > 0);
     if (!ls.length) return toast('Ajoutez au moins un article.');
     if (ed) { Object.assign(ed, { urgency: v.urg, motif: v.motif, lines: ls }); return done(`${ed.id} modifiée.`); }
     const d = { id: newId('DES'), escale: e, date: now(), urgency: v.urg, motif: v.motif, status: 'Non traitée', createdBy: meName(), lines: ls };
-    DEM_ESC.unshift(d); NOTIFS.unshift({ to: 'M1', date: now(), text: `Nouvelle demande de dotation ${d.id} (${d.escale}, urgence ${d.urgency}).` });
+    if (ug) { ug.dem = d.id; d.urg = ug.id; }
+    DEM_ESC.unshift(d); NOTIFS.unshift({ to: 'M1', date: now(), text: `Nouvelle demande de dotation ${d.id} (${d.escale}, urgence ${d.urgency})${d.urg ? ` — ravitaillement après ${d.urg}` : ''}.` });
     done(`${d.id} envoyée au magasin central.`);
   };
   return (
@@ -344,7 +376,7 @@ function DemEscForm({ fromAlerts, editId }) {
     </>
   );
 }
-export const openDemEscForm = (fromAlerts, editId) => openModal(`Nouvelle demande de dotation — ${state.escale}`, 'Transmise au magasin central TNR.', () => <DemEscForm fromAlerts={fromAlerts} editId={editId} />);
+export const openDemEscForm = (fromAlerts, editId, urgId) => openModal(`Nouvelle demande de dotation — ${state.escale}`, 'Transmise au magasin central TNR.', () => <DemEscForm key={editId || urgId || 'new'} fromAlerts={fromAlerts} editId={editId} urgId={urgId} />);
 
 // ----- Réceptions à confirmer (escale / prestataire) — saisie à l'aveugle -----
 export function ReceptionsDest() {
@@ -432,8 +464,13 @@ function openBlindReception(id, complement = false) {
   openModal(`${complement ? 'Réception complémentaire' : 'Réception'} de ${e.id}`, `${STORE(e.dest).label} • envoyé le ${e.date}`, () => <BlindCount id={id} complement={complement} />);
 }
 // Écritures de la réception (e.tmp / e.tmpRefs) ; renvoie le message de fin
-function finalizeBlind(e, idx, complement, proof) {
+function finalizeBlind(e, idx, complement, proof, hold = ESCALES.includes(e.from)) {
   if (proof) { e.justif = proof.file; e.cause = proof.cause; }
+  if (hold) {
+    e.pendingRec = { complement, idx, vals: e.tmp, refs: e.tmpRefs, by: me(), at: now() }; delete e.tmp; delete e.tmpRefs; e.status = 'Reçu — à valider par le magasin central';
+    NOTIFS.unshift({ to: 'M1', date: now(), text: `Transfert ${e.id} (${e.from} → ${e.dest}) : réception saisie par ${e.dest}, à valider par le magasin central.` });
+    return `Réception de ${e.id} enregistrée : le magasin central doit la valider pour que le stock de ${e.dest} augmente.`;
+  }
   idx.forEach(i => { const l = e.lines[i], v = e.tmp[i]; l.received = (l.received || 0) + v.rec; l.refused = (l.refused || 0) + v.ref; if (v.rec) { addStock(A(l.code), e.dest, v.rec, { lot: l.lot, expiry: l.exp || lotExpiry(l.code, l.lot), rec: !!l.rec }); logMove(e.id, `${complement ? 'Réception complémentaire' : 'Réception confirmée'} ${STORE(e.dest).short}`, l.code, e.dest, v.rec); } });
   applyRefRec(e, Object.values(e.tmpRefs || {}).flat());
   (e.receptions = e.receptions || []).push({ date: now(), by: me(), complement, detail: idx.map(i => `${A(e.lines[i].code).name} +${e.tmp[i].rec}${e.tmp[i].ref ? ` (refusé ${e.tmp[i].ref})` : ''}`).join(', ') });
@@ -495,7 +532,7 @@ function RespReception({ id }) {
     const pv = v.pv.trim();
     if (ecart && (!pv || !v.pvFile)) return toast("Écart constaté : numéro et fichier du PV d'écart obligatoires.");
     e.tmp = vals; e.tmpRefs = b.picks;
-    finalizeBlind(e, idx, e.status === 'Partiellement reçu', null);
+    finalizeBlind(e, idx, e.status === 'Partiellement reçu', null, false);
     if (ecart) { miss.forEach(([i, q]) => { if (q > 0) e.lines[i].lost = (e.lines[i].lost || 0) + q; }); e.pv = { num: pv, file: v.pvFile }; e.status = 'Reçu avec écart (PV)'; }
     e.receivedBy = `${me()} pour le compte de l'escale ${e.dest}`; e.respImport = v.src || '—';
     e.receptions[e.receptions.length - 1].by = e.receivedBy;
@@ -514,6 +551,23 @@ function RespReception({ id }) {
       <Foot><Btn k="pri" on={submit}>Valider la réception</Btn></Foot>
     </>
   );
+}
+// transfert entre escales : l'escale source confirme la remise au fret (son stock diminue)
+function confirmEscTransfer(id) {
+  const e = ENVOIS.find(x => x.id === id), s0 = e.from;
+  for (const l of e.lines) if (l.qty > avail(A(l.code), s0)) return toast(`${A(l.code).name} : ${avail(A(l.code), s0)} disponible(s) à ${s0}. Prévenez le magasin central.`);
+  e.lines.forEach(l => { const a = A(l.code); if (l.lot) takeFromLot(a, s0, l.lot, l.rec, l.qty); else takeStock(a, s0, l.qty); logMove(e.id, `Transfert entre escales → ${e.dest} (en transit)`, l.code, s0, -l.qty); });
+  e.status = 'En transit'; e.sentBy = me(); e.date = now();
+  [e.dest, 'M1'].forEach(to => NOTIFS.unshift({ to, date: now(), text: `Transfert ${e.id} remis au fret par ${s0} (vol : ${e.flight}) : en transit vers ${e.dest}.` }));
+  done(`${e.id} remis au fret : stock de ${s0} diminué, articles en transit vers ${e.dest}.`);
+}
+// le magasin central valide la réception saisie par l'escale destinataire
+function validateEscRec(id) {
+  const e = ENVOIS.find(x => x.id === id), p = e.pendingRec;
+  e.tmp = p.vals; e.tmpRefs = p.refs; delete e.pendingRec;
+  const msg = finalizeBlind(e, p.idx, p.complement, null, false);
+  e.validatedRecBy = me();
+  done(msg);
 }
 function openRespReception(id) {
   const e = ENVOIS.find(x => x.id === id);

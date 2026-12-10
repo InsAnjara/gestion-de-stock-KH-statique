@@ -1,5 +1,6 @@
-// Données métier fictives (en mémoire) — reprises du prototype v5.4.
+// Données métier fictives (en mémoire) — reprises du prototype v6.0.
 // Les tableaux / objets sont exportés en const et modifiés en place (push / unshift / splice / delete).
+const sum = (arr, f) => arr.reduce((t, x) => t + (Number(f(x)) || 0), 0);
 const parseFr = d => { const [dd, mm, yy] = d.slice(0, 10).split('/').map(Number); return new Date(yy, mm - 1, dd); };
 
 const TODAY = '03/12/2026', TOMORROW = '04/12/2026';
@@ -8,7 +9,7 @@ const DAY_NAMES = ['Lun','Mar','Mer','Jeu','Ven','Sam','Dim'];
 const ISO_TODAY = '2026-12-03', ISO_3M = '2027-03-03';
 const STORES_META = [
   { key: 'M1', label: 'Magasin central TNR (M1)', short: 'M1' },
-  { key: 'PREST_ESD', label: 'Prestataire — ESD (épicerie & consommables)', short: 'ESD' },
+  { key: 'PREST_ESD', label: 'Prestataire Sofitrans — ESD (épicerie, boissons & consommables)', short: 'ESD' },
   { key: 'PREST_ROUL', label: 'Prestataire — Magasin roulant (linge & matériel)', short: 'Roulant' },
   { key: 'DOUANE', label: 'Magasin sous douane TNR', short: 'Douane' },
   { key: 'NOS', label: 'Escale Nosy Be (NOS)', short: 'NOS' },
@@ -56,6 +57,108 @@ const ARTICLES = [
     history: ['01/11/2026 — Création (reprise des fiches de stock)'] }
 ];
 
+// =========================================================================
+// v6.0 — CATALOGUE ISSU DE LA FICHE « NLLE DOTATION SUR VOL ATR — MCAR AIRLINES SEP26 v2 » (valable au 23/09/2026)
+// Une ligne de la fiche = un article. Colonnes : BF, CF, BF/BF, BF/CF, CF/CF, TMM/Club, Additif multitronçon (> 50 min).
+// Cellule : « 4 » quantité ; « 1*-3 » 1 si service BF, 3 sinon ; « 2* » 2 si service BF, rien sinon ; « j/y/dot » boissons et gobelets (J/C, Y/C, DOT).
+// Les quantités x - (y) de la fiche sont déjà additionnées (guide de lecture rectifié).
+// Drapeaux : p périssable, c « selon commande / selon nb PEQ » (ajustable au J-1), k Serviette Kiosé (+2 si multitronçon), a par appareil
+// =========================================================================
+const FD_FAMS = ['', 'Boissons', 'Épiceries', 'Nécessaire toilette & nettoyage', 'Matériel & consommables divers pour armement', 'Matériel & consommables pour prestations', 'Matériel de service'];
+const FICHE_ROWS = [
+  // [code existant, désignation, famille, catégorie, public, unité, drapeaux, 'BF|CF|BFBF|BFCF|CFCF|TMM|ADD']
+  ['ART-101', 'Sainto 1,5L', 1, 'Boisson', 'PAX', 'Bouteille', 'p', '2/2/4|1/2/3|4/4/8|4/6/10|2/4/6|2/–/2|1*-1/0*-2/1*-3'],
+  ['ART-030', 'Eau Vive 150 cl', 1, 'Boisson', 'PEQ', 'Bouteille', 'pc', '4|4|4|4|4|4|4'],
+  ['ART-102', 'World / Coca Cola 1,5L', 1, 'Boisson', 'PAX', 'Bouteille', 'p', '2/–/2|1/1/2|2/1/3|2/4/6|1/3/4|1/–/1|1*-1/0*-1/1*-2'],
+  ['ART-103', 'Ice Tea Pêche 1L', 1, 'Boisson', 'PAX', 'Bouteille', 'p', '2/1/3|1/1/2|4/2/6|3/3/6|1/2/3|1/–/1|1*-1/1*-1/2*-2'],
+  ['ART-104', 'Eau gazeuse Cristal 1,5L', 1, 'Boisson', 'PAX', 'Bouteille', 'p', '2/–/2|1/–/1|1/–/2|2/2/4|1/1/2|1/–/1|1*-1/–/1*-1'],
+  ['ART-022', 'Jus cocktail de fruits 1L', 1, 'Boisson', 'PAX', 'Bouteille', 'p', '2/1/3|1/2/3|4/2/6|3/4/7|2/3/5|1/–/1|1*-1/1*-2/2*-3'],
+  ['ART-105', 'Jus de pomme 1L', 1, 'Boisson', 'PAX', 'Bouteille', 'p', '2/1/3|1/2/3|4/2/6|3/4/7|2/3/5|1/–/1|1*-1/1*-2/2*-3'],
+  ['ART-106', 'Café Lyo 25 g', 2, 'Consommable', 'PAX', 'Sachet', 'p', '4||7|2||2*|2*'],
+  ['ART-107', 'Café Lyo 1,6 g', 2, 'Consommable', 'PAX', 'Stick', 'p', '|10||10|10|10|'],
+  ['ART-108', "Chocolat Rob'Quick", 2, 'Consommable', 'PAX', 'Boîte', 'p', '2||2|1||1*|1*'],
+  ['ART-109', 'Lait non sucré 410 g', 2, 'Consommable', 'PAX', 'Boîte', 'p', '2||2|1||1*|1*'],
+  ['ART-110', 'Thé PM', 2, 'Consommable', 'PAX', 'Sachet', 'p', '10|5|10|6|5|5|5*'],
+  ['ART-111', 'Sucre (sachet)', 2, 'Consommable', 'PAX', 'Sachet', 'p', '20|5|10|10|10|10*-5|0*-5'],
+  ['ART-112', 'Lait (sachet)', 2, 'Consommable', 'PEQ', 'Sachet', 'p', '2|2|2|2|2|2|2'],
+  ['ART-113', 'Sel (sachet)', 2, 'Consommable', 'PEQ', 'Sachet', '', '2|2|2|2|2|2|2'],
+  ['ART-114', 'Poivre (sachet)', 2, 'Consommable', 'PEQ', 'Sachet', '', '2|2|2|2|2|2|2'],
+  ['ART-115', 'Papier hygiénique', 3, 'Consommable', '', 'Rouleau', '', '1|1|2|2|2|2|1'],
+  ['ART-116', 'Serviette distributeur', 3, 'Consommable', '', 'Pièce', '', '50|50|75|75|75|50|50'],
+  ['ART-117', 'Flacon de savon liquide', 3, 'Consommable', '', 'Flacon', 'a', '1|1|1|1|1|1|'],
+  ['ART-118', 'Sac poubelle', 3, 'Consommable', '', 'Pièce', '', '3|3|6|6|6|4|2'],
+  ['ART-119', 'Pelle', 3, 'Matériel', '', 'Unité', 'a', '1|1|1|1|1|1|'],
+  ['ART-120', 'Balayette', 3, 'Matériel', '', 'Unité', 'a', '1|1|1|1|1|1|'],
+  ['ART-121', 'Serpillère', 3, 'Matériel', '', 'Unité', '', '1|1|1|1|1|1|'],
+  ['ART-122', 'Gants jetables (paire)', 3, 'Consommable', 'PEQ', 'Paire', 'c', '5|5|5|5|5|5|2'],
+  ['ART-123', 'Voiture boisson ATLAS', 4, 'Matériel roulant', '', 'Unité', '', '1|1|1|1|1|1|'],
+  ['ART-124', 'Armoire ATLAS', 4, 'Matériel roulant', '', 'Unité', '', '4|4|4|4|4|4|'],
+  ['ART-125', 'Thermos 5L', 4, 'Matériel', '', 'Unité', '', '1||1|1||1*|'],
+  ['ART-126', 'Thermos 1,5L', 4, 'Matériel', '', 'Unité', '', '2|1|2|2|2|1|'],
+  ['ART-127', 'Verseuse plastique avec couvercle', 4, 'Matériel', '', 'Unité', '', '3||3|3||3*|'],
+  ['ART-128', 'Tiroir ATLAS', 4, 'Matériel', '', 'Unité', '', '6|6|10|10|4|4|4'],
+  ['ART-129', 'Bac à bonbons', 4, 'Matériel', '', 'Unité', '', '2|2|2|2|2|2|'],
+  ['ART-130', 'Mélangeur', 4, 'Matériel', '', 'Unité', '', '1||1|1||1*|'],
+  ['ART-131', 'Pince à glace', 4, 'Matériel', '', 'Unité', 'a', '1|1|1|1|1|1|'],
+  ['ART-132', 'Jardinière', 4, 'Matériel', '', 'Unité', '', '1|1|1|1|1|1|'],
+  ['ART-014', 'Gobelet carton', 4, 'Consommable', 'PAX', 'Pièce', '', '40/130/170|15/–/15|40/260/300|40/140/180|15/–/15|15-25*/–/15-25*|10*-15/65*/75*-10'],
+  ['ART-133', 'Gobelet plastique', 4, 'Consommable', 'PAX', 'Pièce', '', '20/55/75|25/75/100|50/175/225|55/220/275|30/145/175|30/–/30|10*-15/40*-60/50*-75'],
+  ['ART-134', 'Plomb plastique (dont 2 réserve)', 4, 'Consommable', '', 'Pièce', '', '8|8|8|8|8|6|4'],
+  ['ART-135', 'Sac vomitoire (dont 15 réserve)', 4, 'Consommable', 'PAX', 'Pièce', '', '85|85|85|85|85|85|15'],
+  ['ART-051', 'Têtière (dont 20 réserve)', 5, 'Lingerie', 'PAX', 'Pièce', '', '85|85|85|85|85|85|15'],
+  ['ART-136', 'Sachet plastique (glaçon)', 5, 'Consommable', '', 'Pièce', '', '3|3|3|3|3|3|2'],
+  ['ART-137', 'Serviette ouatée', 5, 'Consommable', 'PAX', 'Pièce', '', '100|100|200|200|200|100|100'],
+  ['ART-138', 'Kit 3/1', 5, 'Consommable', 'PAX', 'Kit', '', '|10||10|10|10|0*-10'],
+  ['ART-139', 'Kit 5/1 PEQ (réserve)', 5, 'Consommable', 'PEQ', 'Kit', '', '2|2|2|2|2|2|2'],
+  ['ART-140', 'Bombe désodorisante', 5, 'Consommable', '', 'Unité', 'a', '1|1|1|1|1|1|'],
+  ['ART-141', "Éliminateur d'odeur", 5, 'Consommable', '', 'Unité', 'a', '1|1|1|1|1|1|'],
+  ['ART-142', 'Serviette Kiosé', 5, 'Lingerie', 'PEQ', 'Pièce', 'k', '6|6|6|6|6|6|'],
+  ['ART-143', 'Insecticide', 5, 'Consommable', '', 'Unité', '', '1|1|1|1|1|1|'],
+  ['ART-045', 'Mealbox 1/6', 5, 'Consommable', 'PAX', 'Box', 'pc', '10|10|20|20|20|20|10'],
+  ['ART-039', 'Kit BF 3/1', 5, 'Consommable', 'PAX', 'Kit', 'p', '72||144|72||20*|72*'],
+  ['ART-144', 'Plateau 1/1 avec nappe 1/1', 5, 'Matériel', 'PAX', 'Unité', 'c', '4|4|4|4|4|4|2'],
+  ['ART-145', 'Tiroir ATLAS avec nappe 1/1', 5, 'Matériel', 'PAX', 'Unité', 'c', '7|7|7|7|7||3'],
+  ['ART-088', 'Voiture repas ATLAS', 5, 'Matériel roulant', 'PAX', 'Unité', '', '2|2|2|2|2|2|'],
+  ['ART-146', 'Armoire repas ATLAS (si VRA full)', 5, 'Matériel roulant', 'PAX', 'Unité', '', '||||||3'],
+  ['ART-147', 'Plateau 1/1 (équipage)', 5, 'Matériel', 'PEQ', 'Unité', 'c', '4|4|4|4|4|4|4'],
+  ['ART-148', 'Nappe antidérapante 1/1', 5, 'Lingerie', 'PEQ', 'Pièce', 'c', '4|4|4|4|4|4|4'],
+  ['ART-149', 'Cassolette alu', 5, 'Consommable', 'PEQ', 'Pièce', 'c', '8|8|8|8|8|8|8'],
+  ['ART-150', 'Ravier consommable', 5, 'Consommable', 'PEQ', 'Pièce', 'c', '4|8|4|8|8|8|4'],
+  ['ART-151', 'Kit 5/1 PEQ', 5, 'Consommable', 'PEQ', 'Kit', 'c', '8|8|8|8|8|8|4'],
+  ['ART-152', 'Plateau 1/1 avec nappe antidérapante', 6, 'Matériel', '', 'Unité', '', '2|2|2|2|2|2|'],
+  ['ART-153', 'Plateau 1/2 avec nappe antidérapante', 6, 'Matériel', '', 'Unité', '', '2|2|2|2|2|2|']
+];
+const FD_COLS0 = ['BF', 'CF', 'BFBF', 'BFCF', 'CFCF', 'TMM', 'ADD'];
+function cellQ(spec, bf) {
+  spec = String(spec ?? '').trim(); if (!spec || spec === '–' || spec === '-') return 0;
+  let m;
+  if ((m = spec.match(/^(\d+)\*\s*-\s*(\d+)$/))) return bf ? +m[1] : +m[2];
+  if ((m = spec.match(/^(\d+)\s*-\s*(\d+)\*$/))) return bf ? +m[2] : +m[1];
+  if ((m = spec.match(/^(\d+)\*$/))) return bf ? +m[1] : 0;
+  const n = parseFloat(spec.replace(',', '.')); return isNaN(n) ? 0 : n;
+}
+const FD_ROWS0 = {}, FD_JY0 = {};
+FICHE_ROWS.forEach(([code, , , , , , , cells]) => { FD_ROWS0[code] = {}; cells.split('|').forEach((c, i) => { const p = c.split('/'); if (p.length === 3) { FD_ROWS0[code][FD_COLS0[i]] = p[2] === '–' ? '' : p[2]; (FD_JY0[code] = FD_JY0[code] || {})[FD_COLS0[i]] = `${p[0]}/${p[1]}`; } else FD_ROWS0[code][FD_COLS0[i]] = c === '–' ? '' : c; }); });
+// Catalogue : les 7 articles déjà utilisés par les données fictives gardent leur code ; les autres lignes de la fiche deviennent des articles
+(function buildCatalog() {
+  const PRICE = { Boisson: 3500, Consommable: 600, Matériel: 45000, 'Matériel roulant': 850000, Lingerie: 8500 };
+  FICHE_ROWS.forEach(([code, name, fam, cat, aud, unit, fl], k) => {
+    const q = Math.max(...FD_COLS0.slice(0, 6).map(c => cellQ(FD_ROWS0[code][c], true))) || cellQ(FD_ROWS0[code].ADD, true) || 1;
+    const props = { name, fam, cat, aud, unit, perishable: fl.includes('p'), cmd: fl.includes('c'), kiose: fl.includes('k'), parApp: fl.includes('a'), reuse: ['Matériel', 'Matériel roulant', 'Lingerie'].includes(cat) };
+    let a = ARTICLES.find(x => x.code === code);
+    if (a) { Object.assign(a, props); return; }
+    const daily = Math.ceil(q * 9), reuse = props.reuse, dotkk = !reuse && (fam <= 2 || ['ART-133', 'ART-137', 'ART-116'].includes(code));
+    const m1 = reuse ? Math.ceil(q * 3) : daily * 20, esd = reuse ? 0 : daily * (3 + (k % 4)), roul = reuse ? Math.ceil(q * 10) : 0;
+    const stocks = { M1: m1, ...(esd ? { PREST_ESD: esd } : {}), ...(roul ? { PREST_ROUL: roul } : {}) };
+    if (dotkk) ESCALES.forEach((e, i) => stocks[e] = Math.ceil(q * (1.2 + (i % 3) * 0.4)));
+    const exp = props.perishable ? `2027-0${2 + (k % 7)}-${String(10 + (k % 18)).padStart(2, '0')}` : '';
+    ARTICLES.push({ code, ...props, packQty: cat === 'Boisson' ? 6 : 1, active: true, minStock: reuse ? 0 : daily * 2, cmdPoint: reuse ? 0 : daily * 4, avgDaily: reuse ? 0 : daily,
+      escMin: dotkk ? Math.ceil(q * 0.8) : 0, prestMin: reuse ? 0 : daily * 2, stocks, blocked: {},
+      lots: [{ lot: `LOT-${code.slice(-3)}-11`, arrival: '20/11/2026', expiry: exp, qty: m1 }], history: ['23/09/2026 — Création (fiche de dotation ATR SEP26 v2)'], p0: Math.round(PRICE[cat] * (0.6 + (k % 5) * 0.2)) });
+  });
+  ARTICLES.sort((x, y) => (x.fam || 9) - (y.fam || 9) || x.code.localeCompare(y.code));
+})();
+
 // Prix moyen pondéré (PMP) courant et PMP arrêté au 30/11/2026 (valorisation du mois précédent)
 const PMP = { 'ART-030': [1200, 1180], 'ART-014': [450, 445], 'ART-022': [36000, 35800], 'ART-039': [12000, 12000], 'ART-045': [6000, 5950], 'ART-051': [8500, 8500], 'ART-088': [850000, 850000] };
 const ESC_TARGET = { 'ART-030': 120, 'ART-014': 250, 'ART-022': 40, 'ART-039': 60, 'ART-045': 0, 'ART-051': 40, 'ART-088': 8 };
@@ -64,7 +167,7 @@ const NEW_ESC = { 'ART-014': [70, 140], 'ART-022': [12, 30], 'ART-039': [14, 35]
 // Fiche denrée : récupérable (rendue non entamée), sous emballage, chaîne du froid (+ « périssable » = date limite)
 const DENREE = { 'ART-014': { recup: true, pack: true }, 'ART-022': { recup: true, pack: true, cold: true }, 'ART-039': { recup: true, pack: true }, 'ART-045': { recup: true, pack: true }, 'ART-030': { recup: true, pack: true } };
 ARTICLES.forEach(a => { if (NEW_ESC[a.code]) [a.stocks.SMS, a.stocks.MJN] = NEW_ESC[a.code]; a.recov = {}; a.hold = {}; Object.assign(a, { recup: false, pack: false, cold: false }, DENREE[a.code] || {}); });
-ARTICLES.forEach(a => { [a.price, a.pricePrev] = PMP[a.code]; a.esc = {}; ESCALES.forEach(e => a.esc[e] = { min: a.escMin, target: ESC_TARGET[a.code] }); delete a.escMin; });
+ARTICLES.forEach(a => { [a.price, a.pricePrev] = PMP[a.code] || [a.p0, Math.round(a.p0 * 0.99)]; a.esc = {}; ESCALES.forEach(e => a.esc[e] = { min: a.escMin || 0, target: ESC_TARGET[a.code] ?? (a.escMin ? a.escMin * 2 : 0) }); delete a.escMin; });
 const VALO_DATE = '30/11/2026';
 
 const LAST_COUNT = { SMS: '29/11/2026', MJN: '27/11/2026', M1: '02/12/2026 (tournant hebdo.)', PREST_ESD: '30/11/2026 (état du lundi)', PREST_ROUL: '23/11/2026 (état du lundi)', DOUANE: '30/11/2026', NOS: '28/11/2026', DIE: '28/11/2026', TMM: '21/11/2026' };
@@ -73,7 +176,7 @@ const PARTNERS = [
   { id: 'PART-01', name: 'SofiBoissons & Catering', type: 'Fournisseur', contact: 'Service commercial', phone: '+261 20 22 410 00', email: 'commercial@sofiboissons.mg', address: 'Ankorondrano, Antananarivo', nif: '4001 234 567', active: true },
   { id: 'PART-02', name: 'PackMada Industries', type: 'Fournisseur', contact: 'Bureau des ventes', phone: '+261 20 22 518 20', email: 'ventes@packmada.mg', address: 'Zone Forello, Tanjombato', nif: '4002 876 110', active: true },
   { id: 'PART-03', name: 'MadaFood Distribution', type: 'Fournisseur', contact: 'Mme Ravao', phone: '+261 34 05 220 14', email: 'ravao@madafood.mg', address: 'Andraharo, Antananarivo', nif: '4003 552 019', active: true },
-  { id: 'PART-04', name: 'Prestataire Restauration TNR', type: 'Prestataire', contact: 'Exploitation sol TNR', phone: '+261 20 22 790 12', email: 'exploitation@resto-tnr.mg', address: 'Aéroport Ivato', nif: '4004 118 300', active: true }
+  { id: 'PART-04', name: 'Sofitrans (prestataire et fournisseur)', type: 'Prestataire', contact: 'Exploitation sol TNR', phone: '+261 20 22 790 12', email: 'exploitation@resto-tnr.mg', address: 'Aéroport Ivato', nif: '4004 118 300', active: true }
 ];
 
 const DAS = [
@@ -130,10 +233,9 @@ const NOTIFS = [
 ];
 
 const URGENTS = [
-  { id: 'URG-2026-0010', escale: 'SMS', flight: 'MD083 SMS → TNR (04/12 10:10)', flightId: 'MD083-0412', date: TOMORROW, time: '14:05', by: "Chef d'escale SMS", motif: 'Ajout de passagers dernière minute', status: 'En attente', lines: [{ code: 'ART-030', qty: 30 }, { code: 'ART-039', qty: 20 }] },
-  { id: 'URG-2026-0009', escale: 'NOS', flight: 'MD326 NOS → DIE (04/12 10:30)', flightId: 'MD326-0412', date: TOMORROW, time: '13:40', by: "Chef d'escale NOS", motif: "Changement d'appareil", status: 'En attente', lines: [{ code: 'ART-039', qty: 160 }, { code: 'ART-030', qty: 25 }] },
-  { id: 'URG-2026-0008', escale: 'SMS', flight: 'MD083 SMS → TNR (03/12 10:10)', flightId: 'MD083-0312', date: TODAY, time: '09:20', by: "Chef d'escale SMS", motif: 'Ajout de passagers dernière minute', status: 'Servie', validatedBy: 'Raharison L. (Resp. des dotations — PAB)', hors: 'Non', lines: [{ code: 'ART-030', qty: 25, src: { SMS: 25 } }, { code: 'ART-014', qty: 30, src: { SMS: 30 } }] },
-  { id: 'URG-2026-0007', escale: 'TNR', flight: 'MD312 TNR → NOS (03/12 06:40)', flightId: 'MD312-0312', date: TODAY, time: '06:05', by: "Chef d'escale TNR", motif: 'Surbooking (+24 passagers)', status: 'En attente', lines: [{ code: 'ART-045', qty: 40 }, { code: 'ART-022', qty: 1 }] }
+  { id: 'URG-2026-0010', escale: 'NOS', flight: 'MD313 NOS → TNR (03/12 09:30)', flightId: 'MD313-0312', date: TODAY, time: '11:40', by: "Chef d'escale NOS", createdBy: "Chef d'escale NOS", motif: 'Retard de vol', wait: 150, pax: 58, status: 'Brouillon', lines: [{ code: 'ART-030', qty: 12 }, { code: 'ART-014', qty: 60 }] },
+  { id: 'URG-2026-0009', escale: 'DIE', flight: 'MD325 DIE → TNR (03/12 12:40)', flightId: 'MD325-0312', date: TODAY, time: '13:05', by: "Chef d'escale DIE", createdBy: "Chef d'escale DIE", motif: 'Panne', wait: 190, pax: 50, status: 'Validé', validatedBy: "Chef d'escale DIE", validatedAt: '03/12/2026 13:10', lines: [{ code: 'ART-022', qty: 6, lot: 'LOT-JUS-11' }, { code: 'ART-039', qty: 20, lot: 'LOT-COL-12' }] },
+  { id: 'URG-2026-0008', escale: 'SMS', flight: 'MD083 SMS → TNR (02/12 10:10)', flightId: 'MD083-0212', date: '02/12/2026', time: '12:20', by: "Chef d'escale SMS", createdBy: "Chef d'escale SMS", motif: "Changement d'appareil", wait: 95, pax: 80, status: 'Validé', validatedBy: "Chef d'escale SMS", validatedAt: '02/12/2026 12:30', dem: 'DES-2026-0018', lines: [{ code: 'ART-030', qty: 24 }] }
 ];
 const URG_ALLOW = {}; // `${date}|${code}` -> quantité autorisée en plus de l'estimation
 
@@ -148,34 +250,79 @@ const TYPES_VOL = [
 const TV = n => TYPES_VOL.find(t => t.name === n) || TYPES_VOL[0];
 const personsFor = f => { const t = TV(f.type), c = CAPA[f.ac] || { pax: 0, crew: 0 }; return (t.base === 'pax' ? c.pax : c.crew) + (+t.extra || 0); };
 const typeRule = n => { const t = TV(n); return `${t.base === 'pax' ? 'capacité passagers' : 'équipage'}${+t.extra ? ` + ${t.extra}` : ''}${t.note ? ` — ${t.note}` : ''}`; };
-const SERVICES = ['Petit-déjeuner', 'Collation', 'Déjeuner', 'Dîner'];
-const TRANCHES = [
-  { from: '04:00', to: '09:29', service: 'Petit-déjeuner' }, { from: '09:30', to: '11:29', service: 'Collation' },
-  { from: '11:30', to: '13:59', service: 'Déjeuner' }, { from: '14:00', to: '17:59', service: 'Collation' }, { from: '18:00', to: '23:59', service: 'Dîner' }
+// ---- v6.0 — Plages horaires, types de service (colonnes de la fiche) et fiche de dotation par appareil ----
+// Plage horaire : choisie par l'heure de départ de chaque tronçon (TNR compris). Un départ de TNR vers une escale « forcée » est toujours servi dans cette plage.
+const PLAGES = [
+  { code: 'BF', label: 'Break Fast (petit-déjeuner)', from: '03:30', to: '08:30', force: 'MJN, MOQ, SMS' },
+  { code: 'CF', label: 'Collation froide', from: '08:30', to: '03:30', force: '' }
 ];
-const trancheOf = dep => (TRANCHES.find(t => dep >= t.from && dep <= t.to) || TRANCHES[TRANCHES.length - 1]).service;
+const inPlage = (t, p) => p.from <= p.to ? t >= p.from && t < p.to : t >= p.from || t < p.to;
+const plageOf = t => (PLAGES.find(p => inPlage(t, p)) || PLAGES[0]).code;
+const splitCodes = s => String(s || '').toUpperCase().split(/[\s,;]+/).filter(Boolean);
+const forcedPlage = f => f.route.startsWith('TNR') ? PLAGES.find(p => splitCodes(p.force).includes(f.route.split(' → ')[1])) : null;
+const legPlage = f => (forcedPlage(f) || {}).code || plageOf(f.dep);
+const trancheOf = plageOf; // compatibilité : les anciennes « tranches horaires » sont remplacées par les plages
+// Types de service = colonnes de la fiche. mode 1 : un tronçon ; 2 : aller / retour ; esc : rotation passant par une escale ; add : additif
+const SVC_TYPES = [
+  { code: 'BF', label: 'SCE BF std et (MJN-MOQ-SMS)', short: 'BF std', mode: '1', p1: 'BF', p2: '', esc: '', note: 'Un tronçon au départ en plage BF (tout départ de TNR vers MJN, MOQ ou SMS est servi BF)' },
+  { code: 'CF', label: 'SCE CF std', short: 'CF std', mode: '1', p1: 'CF', p2: '', esc: '', note: 'Un tronçon au départ en plage CF' },
+  { code: 'BFBF', label: 'SCE BF/BF std et (MJN-MOQ-SMS)', short: 'BF/BF', mode: '2', p1: 'BF', p2: 'BF', esc: '', note: 'BF à l\'aller, BF au retour' },
+  { code: 'BFCF', label: 'SCE BF/CF std et (MJN-MOQ-SMS)', short: 'BF/CF', mode: '2', p1: 'BF', p2: 'CF', esc: '', note: 'BF à l\'aller, CF au retour' },
+  { code: 'CFCF', label: 'SCE CF/CF std', short: 'CF/CF', mode: '2', p1: 'CF', p2: 'CF', esc: '', note: 'CF à l\'aller, CF au retour' },
+  { code: 'TMM', label: 'SCE/TMM std ou SCE CLUB (uniquement)', short: 'TMM / Club', mode: 'esc', p1: '', p2: '', esc: 'TMM', note: 'Trajet très court (Club) : tout vol vers Tamatave, quel que soit le service' },
+  { code: 'ADD', label: 'Additif multitronçon avec temps de vol supérieur à 50 min', short: 'Additif', mode: 'add', p1: '', p2: '', esc: '', legs: 3, min: 50, note: "S'ajoute à la colonne du service quand la rotation a au moins 3 tronçons et plus de 50 min de vol" }
+];
+const SVC = c => SVC_TYPES.find(t => t.code === c) || { code: c, label: c, short: c };
+const FD_COLS = () => SVC_TYPES.map(t => t.code);
+const SVC_COLS = () => SVC_TYPES.filter(t => t.mode !== 'add').map(t => t.code);
+// Temps de vol par tronçon (minutes) — FICTIF : reçu de l'API vols avec l'heure d'arrivée
+const DUR = { 'TNR → TMM': 45, 'TMM → TNR': 45, 'TNR → NOS': 100, 'NOS → TNR': 100, 'NOS → DIE': 40, 'DIE → NOS': 40, 'DIE → TNR': 95, 'TNR → DIE': 95, 'TNR → RUN': 110, 'RUN → TNR': 110, 'RUN → SMS': 95, 'SMS → TNR': 55, 'TNR → SMS': 55, 'RUN → MJN': 130, 'MJN → TNR': 65, 'TNR → MJN': 65 };
+const legDur = f => DUR[f.route] || 60;
+function svcOf(f0) {
+  const L = rotLegs(loadFlight(f0)), deps = L.map(l => ({ f: l, plage: legPlage(l), forced: !!forcedPlage(l) })), why = [];
+  const totalMin = sum(L, legDur), stops = [...new Set(L.flatMap(l => [orig(l), dest(l)]))];
+  let t = SVC_TYPES.find(x => x.mode === 'esc' && splitCodes(x.esc).some(e => stops.includes(e)));
+  if (t) why.push(`La rotation passe par ${t.esc} : colonne « ${t.short} », quel que soit le service.`);
+  if (!t && L.length === 1) t = SVC_TYPES.find(x => x.mode === '1' && x.p1 === deps[0].plage);
+  if (!t && L.length >= 2) {
+    t = SVC_TYPES.find(x => x.mode === '2' && x.p1 === deps[0].plage && x.p2 === deps[1].plage);
+    if (!t) { t = SVC_TYPES.find(x => x.mode === '2' && [x.p1, x.p2].sort().join() === [deps[0].plage, deps[1].plage].sort().join()); if (t) why.push(`Combinaison ${deps[0].plage}/${deps[1].plage} absente de la fiche : colonne « ${t.short} » retenue (à confirmer).`); }
+    if (L.length >= 3) why.push(`${L.length} départs : le service se lit sur les départs de ${orig(L[0])} (${deps[0].plage}) et de ${orig(L[1])} (${deps[1].plage}).`);
+  }
+  t = t || SVC_TYPES[0];
+  deps.filter(d => d.forced).forEach(d => why.push(`Départ de TNR vers ${dest(d.f)} : toujours servi ${d.plage}, même à ${d.f.dep}.`));
+  const at = SVC_TYPES.find(x => x.mode === 'add'), multi = L.length >= ((at && at.legs) || 3), add = !!at && multi && totalMin > ((at && at.min) || 50);
+  if (at) why.push(add ? `Multitronçon (${L.length} tronçons) et ${totalMin} min de vol (> ${at.min} min) : additif ajouté.` : multi ? `Multitronçon mais ${totalMin} min de vol : pas d'additif.` : `${L.length} tronçon(s) : pas d'additif multitronçon.`);
+  return { col: t.code, type: t, deps, totalMin, multi, add, addCol: at && at.code, bf: deps[0].plage === 'BF', why };
+}
+// Fiche de dotation versionnée par appareil (date de validité). Un nouvel appareil reçoit automatiquement une copie de la fiche ATR, à adapter.
+const FICHES = [
+  { id: 'FD-AT7-SEP26v2', ac: 'AT7', version: 'SEP26 v2', from: '23/09/2026', by: 'Raharison L. (Resp. des dotations — PAB)', note: 'Fiche « NLLE DOTATION SUR VOL ATR — MCAR AIRLINES SEP26 v2 »', rows: FD_ROWS0, jy: FD_JY0,
+    rules: [
+      { etape: 'TNR → MJN', service: '*', type: '*', ac: '*', code: 'ART-045', qty: 12, note: 'Étape longue : 12 Mealbox au lieu de 10' },
+      { etape: '*', service: '*', type: 'Fret', ac: '*', code: 'ART-030', qty: 6, note: 'Équipage fret : 6 bouteilles' }
+    ] }
+];
+const copyFiche = (src, ac, note) => ({ ...JSON.parse(JSON.stringify(src)), id: `FD-${ac}-${src.version.replace(/\W/g, '')}`, ac, by: 'Système', note });
+FICHES.push(copyFiche(FICHES[0], 'B737', "Copie automatique de la fiche ATR à l'ajout de l'appareil : à adapter"));
+const ficheAt = (ac, d) => [...FICHES].filter(x => x.ac === ac && parseFr(x.from) <= parseFr(d)).sort((x, y) => parseFr(x.from) - parseFr(y.from)).slice(-1)[0] || FICHES.find(x => x.ac === ac) || FICHES[0];
+const ruleMatch = (r, L, s, f) => (r.etape === '*' || L.some(l => l.route === r.etape)) && (r.service === '*' || r.service === s.col) && (r.type === '*' || r.type === f.type) && (r.ac === '*' || r.ac === f.ac);
+const ruleSpec = r => (r.etape !== '*' ? 4 : 0) + ['service', 'type', 'ac'].filter(k => r[k] !== '*').length;
+// Détail de la dotation d'une rotation : colonne du service + additif (+ Kiosé), puis règles, puis ajustement J-1 des lignes « selon commande »
+function dotDetail(f0) {
+  const f = loadFlight(f0), s = svcOf(f), fd = ficheAt(f.ac, f.date), L = rotLegs(f), crewOnly = TV(f.type).base === 'crew', best = {};
+  (fd.rules || []).filter(r => ruleMatch(r, L, s, f)).forEach(r => { if (!best[r.code] || ruleSpec(r) > ruleSpec(best[r.code])) best[r.code] = r; });
+  const lines = !f.load || f.cancelled ? [] : Object.entries(fd.rows).map(([code, cells]) => {
+    const a = ARTICLES.find(x => x.code === code); if (!a || !a.active || (crewOnly && a.aud === 'PAX')) return null;
+    const base = cellQ(cells[s.col], s.bf), add = s.add ? cellQ(cells[s.addCol], s.bf) : 0, kio = a.kiose && s.multi ? 2 : 0;
+    let total = base + add + kio; const rule = best[code], adj = f.adj && f.adj[code] != null ? f.adj[code] : null;
+    if (rule) total = rule.qty; if (adj != null) total = adj;
+    return { code, base, add, kio, rule, adj, total };
+  }).filter(x => x && (x.total || x.base || x.add || x.rule));
+  return { f, s, fd, lines, crewOnly };
+}
 // Trajet = une étape (ex. TNR → NOS) : liste issue du programme des vols
 const ETAPES = () => [...new Set(BASE_FLIGHTS.map(b => b.route))];
-const DOT_STD = [
-  { id: 'DS-AT7-PAX-V3', ac: 'AT7', type: 'Passager', version: 'V3', from: '01/11/2026', to: '31/03/2027', approved: 'Resp. des dotations PAB + service PNC', lines: [{ code: 'ART-088', qty: 1 }, { code: 'ART-051', qty: 2 }] },
-  { id: 'DS-B737-PAX-V2', ac: 'B737', type: 'Passager', version: 'V2', from: '01/10/2026', to: '31/03/2027', approved: 'Resp. des dotations PAB + service PNC', lines: [{ code: 'ART-088', qty: 3 }, { code: 'ART-051', qty: 6 }] },
-  { id: 'DS-AT7-FRET-V1', ac: 'AT7', type: 'Fret', version: 'V1', from: '01/11/2026', to: '31/03/2027', approved: 'Resp. des dotations PAB', lines: [{ code: 'ART-051', qty: 1 }] },
-  { id: 'DS-AT7-EVASAN-V1', ac: 'AT7', type: 'Evasan', version: 'V1', from: '01/11/2026', to: '31/03/2027', approved: 'Resp. des dotations PAB + médecin', lines: [{ code: 'ART-051', qty: 2 }, { code: 'ART-088', qty: 1 }] }
-];
-// Consommables par personne servie, par tranche horaire — versionnés avec date de validité
-const CONSO_V = [{ id: 'CV-V1', version: 'V1', from: '01/11/2026', by: 'Raharison L. (Resp. des dotations — PAB)', note: 'Paramétrage initial', conso: {
-  'Petit-déjeuner': { 'ART-045': 1, 'ART-014': 1, 'ART-022': 1 / 24, 'ART-030': 0.5 },
-  'Collation': { 'ART-039': 1, 'ART-014': 1, 'ART-030': 1 },
-  'Déjeuner': { 'ART-039': 1, 'ART-014': 2, 'ART-022': 1 / 24, 'ART-030': 1 },
-  'Dîner': { 'ART-039': 1, 'ART-014': 2, 'ART-022': 1 / 24, 'ART-030': 1 } },
-  // Règles par étape / tranche / type / appareil : remplacent la quantité de base ; la règle la plus précise l'emporte (l'étape prime)
-  rules: [
-    { etape: 'TNR → MJN', service: 'Dîner', type: '*', ac: '*', code: 'ART-039', r: 2, note: 'Étape longue : 2 collations' },
-    { etape: 'TNR → RUN', service: '*', type: '*', ac: '*', code: 'ART-022', r: 2 / 24, note: 'Vol régional : 2 jus par personne' },
-    { etape: '*', service: '*', type: 'Fret', ac: '*', code: 'ART-030', r: 2, note: 'Équipage fret : 2 bouteilles' }
-  ] }];
-const consoAt = d => [...CONSO_V].sort((x, y) => parseFr(x.from) - parseFr(y.from)).filter(v => parseFr(v.from) <= parseFr(d)).slice(-1)[0] || CONSO_V[0];
-
 // Programme reçu de l'API vols : l'enchaînement des étapes (rotation) se déduit du lieu, de l'heure et de l'appareil
 const BASE_FLIGHTS = [
   { num: 'MD900', route: 'TNR → TMM', dep: '05:30', ac: 'AT7', reg: '5R-MJF', type: 'Fret', pax: 0 },
@@ -200,10 +347,10 @@ const BASE_FLIGHTS = [
 ];
 const FLIGHTS = [], FMAP = {}, ROTATIONS = {};
 WEEK.forEach((d, di) => BASE_FLIGHTS.forEach((b, i) => FLIGHTS.push({
-  type: 'Passager', ...b, id: `${b.num}-${d.slice(0, 2)}${d.slice(3, 5)}`, date: d, fromTNR: b.route.startsWith('TNR'), service: trancheOf(b.dep),
+  type: 'Passager', ...b, id: `${b.num}-${d.slice(0, 2)}${d.slice(3, 5)}`, date: d, fromTNR: b.route.startsWith('TNR'),
   pax: b.pax ? Math.max(20, b.pax + ((di * 7 + i * 3) % 11) - 5) : 0, prepared: null, recovered: {}
 })));
-FLIGHTS.forEach(f => FMAP[f.id] = f);
+FLIGHTS.forEach(f => { FMAP[f.id] = f; f.service = legPlage(f); });
 const FL = id => FMAP[id];
 const orig = f => f.route.split(' → ')[0], dest = f => f.route.split(' → ')[1];
 (function buildRotations() {
@@ -223,7 +370,6 @@ const orig = f => f.route.split(' → ')[0], dest = f => f.route.split(' → ')[
 const rotLegs = f => ROTATIONS[f.rot].legs.map(FL);
 const rotRoute = f => { const L = rotLegs(f); return [orig(L[0]), ...L.map(dest)].join(' → '); };
 const loadFlight = f => rotLegs(f)[0];
-const stdFor = f => DOT_STD.filter(x => x.ac === f.ac && x.type === f.type && parseFr(x.from) <= parseFr(f.date)).slice(-1)[0];
 
 const RECOVERIES = [
   { id: 'RCP-2026-0302', date: TODAY, flight: 'MD325', route: 'DIE → TNR', motif: 'Retour normal', by: 'Agent ESD', status: 'Saisie', lines: [{ code: 'ART-014', rec: 5, ok: 5, bad: 0, dlc: '' }, { code: 'ART-039', rec: 4, ok: 4, bad: 0, dlc: '2026-12-10' }] },
@@ -266,8 +412,10 @@ const ROULANT = [];
   ENVOIS.unshift(E1, E2);
   [[E1, m1u.slice(0, 2)], [E2, m1u.slice(2)]].forEach(([e, us]) => us.forEach(u => { u.store = 'TRANSIT'; u.state = 'En transit'; u.env = e.id; u.hist.unshift({ d: e.date, t: `Envoi ${e.id} → ${e.dest} (en transit)`, by: 'Rakoto J. (Magasinier)' }); }));
   a.stocks.M1 -= 5; art('ART-051').stocks.M1 -= 40; art('ART-039').stocks.M1 -= 20;
-  // linge : quantités en lavage / en réparation (bloquées)
-  const l = ARTICLES.find(x => x.code === 'ART-051'); l.lstate = { PREST_ROUL: { 'En lavage': 18, 'En réparation': 2 } }; l.blocked.PREST_ROUL = (l.blocked.PREST_ROUL || 0) + 20;
+  // v6.0 : le linge n'a plus de cycle (lavage / réparation) : vérifié à la préparation et suivi par les comptages
+  // v6.0 : voitures boisson, armoires ATLAS et armoires repas suivies par référence comme les voitures repas
+  [['ART-123', 'VB'], ['ART-124', 'ARM'], ['ART-146', 'ARR']].forEach(([c, px]) => { const b = art(c); if (!b) return; let k = 1;
+    Object.entries(b.stocks).forEach(([st, q]) => { for (let i = 0; i < q; i++, k++) ROULANT.push({ ref: `${px}-${String(k).padStart(4, '0')}`, code: c, store: st, state: 'Utilisable', flight: '', uses: (k * 29) % 400 + 10, repairs: k % 3, hist: [{ d: '01/11/2026 08:00', t: `Reprise de l'existant — ${st}`, by: 'Reprise des données' }] }); }); });
 })();
 const LINGE_VOLS = [
   { flight: 'MD704', date: '02/12/2026', out: 20, back: 18, cr: 'CRV-0212-704' },
@@ -325,7 +473,7 @@ const USERS = [
   { name: 'Chef escale TNR', role: "Chef d'escale", sites: 'TNR (lecture stocks ESD + M1)', replaces: '', active: true },
   { name: 'Chef escale NOS', role: "Chef d'escale", sites: 'NOS uniquement', replaces: '', active: true },
   { name: 'Chef escale DIE', role: "Chef d'escale", sites: 'DIE uniquement', replaces: '', active: true },
-  { name: 'Agent ESD', role: 'Prestataire', sites: 'ESD, Roulant', replaces: '', active: true },
+  { name: 'Agent ESD', role: 'Prestataire (Sofitrans)', sites: 'ESD, Roulant', replaces: '', active: true },
   { name: 'Randria K.', role: 'Service des achats', sites: 'Achats', replaces: '', active: true }
 ];
 
@@ -339,11 +487,11 @@ const ROLE_COLS = [['responsable', 'Resp. magasin'], ['magasinier', 'Magasinier'
 const RIGHTS = {
   recup_decision: { label: 'Décider du sort des articles récupérés (retour M1, vol choisi, maintien)', roles: ['responsable', 'pab_dot'] },
   recup_saisie: { label: 'Saisir / importer une récupération après vol (TNR : intervenant PAB ; escales : chef d\'escale)', roles: ['responsable', 'pab_dot', 'pab_recup', 'escale'] },
-  urg_valid: { label: 'Valider un complément urgent et choisir les sources', roles: ['responsable', 'pab_dot'] },
+  env_source: { label: "Choisir la source d'une dotation escale (prestataire ESD, magasin central ou autre escale)", roles: ['responsable'] },
   sortie_valid: { label: "Valider une sortie déclenchée par un chef d'escale", roles: ['responsable'] },
-  dot_param: { label: 'Paramétrer les dotations (versions, tranches, capacités)', roles: ['pab_dot'] },
-  cal_edit: { label: 'Planifier les comptages (calendrier)', roles: ['responsable'] },
-  cal_view: { label: 'Voir le calendrier des comptages', roles: ['responsable', 'magasinier'] },
+  dot_param: { label: 'Paramétrer les dotations (fiche, règles, types de service, plages horaires, appareils)', roles: ['pab_dot'] },
+  cal_edit: { label: 'Planifier les comptages et les événements (calendrier)', roles: ['responsable'] },
+  cal_view: { label: 'Voir le calendrier des événements', roles: ['responsable', 'magasinier', 'pab_dot'] },
   deleg_self: { label: 'Suppléant (délégation) : valider ses propres demandes / comptages — accès temporaire', roles: [] },
   deleg_corr: { label: 'Suppléant (délégation) : corriger une opération validée — accès temporaire', roles: [] }
 };
@@ -385,6 +533,20 @@ function addSeries(o) {
 ].forEach(o => addSeries({ ...o, by: 'Rabe H. (Responsable)' }));
 COUNT_PLAN.filter(p => p.store === 'M1' && ['25/11/2026', '02/12/2026'].includes(p.date)).forEach(p => { p.status = 'Réalisé'; if (p.date === '02/12/2026') p.inv = 'INV-2026-0045'; });
 
+// v6.0 — Calendrier des événements : événements planifiés (avec rappel) — FICTIF
+const EV_KINDS = { 'Comptage': 'bg-amber-100 text-amber-800', 'Inventaire annuel': 'bg-purple-100 text-purple-800', "Demande d'achat": 'bg-blue-100 text-blue-800', 'Transfert': 'bg-sky-100 text-sky-800', 'Réception': 'bg-emerald-100 text-emerald-800', 'Péremption': 'bg-red-100 text-red-800', 'Relance achats': 'bg-rose-100 text-rose-800', 'Autre': 'bg-slate-100 text-slate-700' };
+const EV_TYPES = ["Demande d'achat", 'Transfert vers le prestataire', 'Transfert vers une escale', 'Réception fournisseur', 'Réception prestataire', 'Réception escale', 'Autre'];
+const EV_REM = ['Aucun', 'Le jour même', 'J-1', 'J-2', 'J-7'];
+const EVENTS = [
+  { id: 'EVT-2026-001', type: 'Réception prestataire', store: 'PREST_ESD', date: '05/12/2026', time: '09:00', title: 'Livraison hebdomadaire M1 → ESD (boissons)', reminder: 'J-1', by: 'Rabe H. (Responsable)', notify: 'M1,PREST' },
+  { id: 'EVT-2026-002', type: 'Transfert vers une escale', store: 'NOS', date: '08/12/2026', time: '07:00', title: 'Dotation mensuelle NOS (fret MD312)', reminder: 'J-2', by: 'Rabe H. (Responsable)', notify: 'M1,NOS' }
+];
+// v6.0 — Sofitrans (prestataire et fournisseur) : commandes directes du J-1 avec facture
+const SOFI = [{ id: 'CDS-2026-0007', date: '02/12/2026 18:20', for: TODAY, by: 'Raharison L. (Resp. des dotations — PAB)', status: 'Facture transmise aux achats', invoice: { num: 'FAC-SOF-2291', date: '03/12/2026', amount: 168000, file: 'FAC-SOF-2291.pdf', at: '03/12/2026 08:10' }, lines: [{ code: 'ART-106', qty: 24 }, { code: 'ART-110', qty: 60 }] }];
+// v6.0 — Rapports quotidiens du matériel roulant (prestataire) et signalements de couverture aux achats
+const RAPPORTS_ROUL = [{ id: 'RRL-2026-0212', date: '02/12/2026', at: '02/12/2026 03:45', by: 'Agent ESD (Prestataire)', units: 0, qty: [], ecarts: 0, note: 'RAS' }];
+const COVER_SIGNALS = [];
+
 // Référentiel des cas d'utilisation
 const USE_CASES = [
   ['UC-A1', 'A', 'Créer, modifier les articles et leurs lots', 'Magasinier', 'magasinier', 'articles', "Fiche article unique (code vérifié), unité, conversion carton, seuils ; lots avec date d'entrée et date de péremption."],
@@ -400,19 +562,19 @@ const USE_CASES = [
   ['UC-B6', 'B', 'Contrôler le plomb du magasin central', 'Magasinier', 'magasinier', 'dashboard', 'Bouton « Plomb M1 » en bas du menu.'],
   ['UC-C1', 'C', 'Consulter stocks multi-sites et tableau de bord', 'Magasinier / Resp.', 'magasinier', 'stocks', 'Enregistré, bloqué, disponible, transit et dernier comptage par magasin.'],
   ['UC-C2', 'C', 'Exporter commandes, dotations, urgences, récupérations', 'Magasinier / Resp.', 'magasinier', 'recuperations', 'Exports CSV depuis chaque liste.'],
-  ['UC-D1', 'D', 'Planifier et valider un comptage (5 types)', 'Magasinier / Resp.', 'responsable', 'calendrier', 'Calendrier des comptages (rappels, situation à la date), brouillon pour tous les articles actifs, motif du comptage exceptionnel, validation.'],
+  ['UC-D1', 'D', 'Calendrier des événements et comptages', 'Responsable / escale / prestataire', 'responsable', 'calendrier', "Comptages, inventaire annuel en 3 phases, demandes d'achat prévues par la couverture, transferts, réceptions, péremptions < 3 mois, relances des achats ; événements planifiés avec rappel (notification)."],
   ['UC-D4', 'D', 'Inventaire annuel du magasin central en 3 phases', 'Responsable + service financier', 'responsable', 'inventaire', 'Comptage, sorties anticipées, gel M1 et comptage du service financier (quantité retenue), export de valorisation.'],
   ['UC-D2', 'D', "Traiter un écart d'inventaire", 'Responsable', 'responsable', 'inventaire', 'Écart justifié par pièce ou PV signé, puis régularisation liée.'],
   ['UC-D3', 'D', 'Isoler, décider et sortir les périmés / retirés', 'Magasinier → Resp.', 'magasinier', 'perimes', 'Photo, registre, décision signée, exécution avec preuve ; une seule diminution.'],
-  ['UC-E1', 'E', 'Préparer les dotations des rotations (toutes les étapes, chargées à TNR)', 'Prestataire', 'prestataire', 'vols', 'Rotations reconstituées depuis le programme ; dotation par tranche horaire de chaque étape, sur la capacité maximale ; modifications du lendemain.'],
-  ['UC-E2', 'E', 'Complément urgent multi-sources', "Chef d'escale → magasin central / PAB", 'escale', 'urgences', "Demande du chef d'escale du vol ; validation et choix des sources par ligne (M1, prestataire, escales de la rotation) ; « à sortir » confirmé par l'escale source."],
+  ['UC-E1', 'E', 'Préparer les dotations à H-1h30 (chariots et armoires d\'abord, plombs)', 'Prestataire', 'prestataire', 'vols', 'Fiche de dotation ATR par type de service (plages BF / CF) + additif multitronçon ; alerte H-1h30 ; plomb plastique par chariot et armoire ; zone de préparation (figée) ; contrôle des plombs à la mise à bord.'],
+  ['UC-E2', 'E', 'Complément urgent : consommation du stock DOT KK', "Chef d'escale", 'escale', 'urgences', "Rapport rattaché au vol et à la cause (retard, panne, annulation, changement d'appareil) ; stock de l'escale diminué à la validation ; demande de ravitaillement proposée."],
   ['UC-E3', 'E', 'Récupération après vol : contrôle, stock « récupéré », décision', 'Intervenant de récupération (PAB)', 'pab_recup', 'recuperations', 'Saisie ou import, contrôle transmis au PAB, entrée en stock « récupéré » prioritaire, décision : retour M1, vol choisi ou maintien.'],
-  ['UC-E4', 'E', 'Paramétrer les dotations et appliquer une estimation', 'Responsable des dotations (PAB)', 'pab_dot', 'param_dot', 'Tranches horaires, types de vol, capacités, matériel standard, consommables par personne ; versions datées.'],
+  ['UC-E4', 'E', 'Paramétrer les dotations et appliquer une estimation', 'Responsable des dotations (PAB)', 'pab_dot', 'param_dot', 'Fiche de dotation par appareil, règles, types de service, plages horaires, appareils et types de vol ; versions datées ; estimation tactique par rotation.'],
   ['UC-E5', 'E', 'Sorties de stock (circuit unifié)', "Chef d'escale / Responsable", 'escale', 'sorties', 'Panne, vols irréguliers, risque de péremption vers M1 (en attente de décision), retour ou affectation des récupérés.'],
   ['UC-F1', 'F', "Traiter une demande de dotation d'escale (bordereau fret)", 'Magasinier / Resp.', 'magasinier', 'dotation_escale', "Demande → bordereau prérempli → mise à bord → notification à l'escale."],
   ['UC-F2', 'F', "Réceptionner à l'escale (saisie à l'aveugle, complémentaire)", "Chef d'escale", 'escale', 'receptions_dest', "Quantités saisies sans voir l'envoyé (ou import Excel) ; la différence reste en transit jusqu'à la réception complémentaire."],
   ['UC-F3', 'F', "Rapprocher l'état du lundi du prestataire", 'Responsable', 'responsable', 'rapprochement', 'Aucune entrée créée ; « information attendue » si absent.'],
-  ['UC-F4', 'F', 'Suivre chariots et linge (utilisations, lavages, réparations)', 'Magasinier', 'magasinier', 'roulant', "Nombre d'utilisations, statuts, fiche d'anomalie, rapprochement du linge par vol."],
+  ['UC-F4', 'F', 'Suivre chariots, armoires et linge (références, plombs, rapport quotidien)', 'Magasinier', 'magasinier', 'roulant', "Nombre d'utilisations, statuts, fiche d'anomalie, rapprochement du linge par vol."],
   ['UC-G1', 'G', 'Alertes sécurité, point de commande, péremption < 3 mois', 'Magasinier / Resp.', 'magasinier', 'dashboard', 'Alertes avec couverture en jours.'],
   ['UC-G2', 'G', "Demande d'achat et bon de commande par fournisseur", 'Magasinier / Resp. → Achats', 'responsable', 'achats', 'Validation des échantillons, BC émis par le magasin, commande passée par les Achats avec date de livraison prévue.'],
   ['UC-G3', 'G', 'Saisir les offres fournisseurs', 'Service des achats', 'achats', 'achats', 'Offre multi-articles, fournisseur choisi dans la liste ou créé à la volée.'],
@@ -422,9 +584,12 @@ const USE_CASES = [
 export {
   parseFr, TODAY, TOMORROW, WEEK, DAY_NAMES, ISO_TODAY, ISO_3M, STORES_META, ESCALES, INV_TYPES, EXC_MOTIFS, VALO_DATE,
   ARTICLES, LAST_COUNT, PARTNERS, DAS, OFFERS, BCS, RECEPTIONS, REQ_PREST, DEM_ESC, ENVOIS, NOTIFS, URGENTS, URG_ALLOW,
-  CAPA, TYPES_VOL, TV, personsFor, typeRule, SERVICES, TRANCHES, trancheOf, ETAPES, DOT_STD, CONSO_V, consoAt,
-  BASE_FLIGHTS, FLIGHTS, FMAP, ROTATIONS, FL, orig, dest, rotLegs, rotRoute, loadFlight, stdFor,
+  CAPA, TYPES_VOL, TV, personsFor, typeRule, ETAPES,
+  FD_FAMS, FICHE_ROWS, FD_COLS0, cellQ, PLAGES, inPlage, plageOf, splitCodes, forcedPlage, legPlage, trancheOf, SVC_TYPES, SVC, FD_COLS, SVC_COLS, DUR, legDur, svcOf,
+  FICHES, copyFiche, ficheAt, ruleMatch, ruleSpec, dotDetail,
+  BASE_FLIGHTS, FLIGHTS, FMAP, ROTATIONS, FL, orig, dest, rotLegs, rotRoute, loadFlight,
   RECOVERIES, SORTIES, ROULANT, LINGE_VOLS, REGISTRE, INVENTAIRES, SUGGESTED, MOVEMENTS, ETATS, SIGNALEMENTS,
   PERTES, USERS, DELEGATIONS, ROLE_COLS, RIGHTS, SUP_LINKS,
-  PLAN_TYPES, FREE_TYPES, REPEATS, REMINDERS, MOIS, frToDate, toFr, planDates, COUNT_PLAN, addSeries, USE_CASES
+  PLAN_TYPES, FREE_TYPES, REPEATS, REMINDERS, MOIS, frToDate, toFr, planDates, COUNT_PLAN, addSeries, USE_CASES,
+  EV_KINDS, EV_TYPES, EV_REM, EVENTS, SOFI, RAPPORTS_ROUL, COVER_SIGNALS
 };

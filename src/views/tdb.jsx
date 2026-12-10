@@ -1,11 +1,12 @@
 // Tableaux de bord du responsable (opérationnel, tactique, analytique, stratégique).
 import { state, openModal, tabOf, refresh } from '../store';
 import {
-  TODAY, ARTICLES, STORES_META, ESCALES, BCS, ENVOIS, REGISTRE, URGENTS, DAS, OFFERS, INVENTAIRES, MOVEMENTS, ROULANT, LINGE_VOLS,
+  TODAY, TOMORROW, ARTICLES, STORES_META, ESCALES, BCS, ENVOIS, REGISTRE, URGENTS, DAS, OFFERS, INVENTAIRES, MOVEMENTS, ROULANT, RAPPORTS_ROUL,
+  FLIGHTS, COUNT_PLAN, EVENTS, rotRoute,
   DEM_ESC, REQ_PREST, PERTES, LAST_COUNT, VALO_DATE, ISO_3M, SORTIES, RECOVERIES
 } from '../data/db';
 import {
-  A, P, STORE, fmt, sum, avail, cover, transitTo, isMag, mga, parseFr, frDate, bcOut, lineStatus, computeAlerts, storeValue, storeSeuil, storeLow, fmtShort, parseDT, escMin, escTarget, can,
+  A, P, STORE, fmt, sum, avail, cover, transitTo, isMag, mga, parseFr, frDate, bcOut, lineStatus, computeAlerts, storeValue, storeSeuil, storeLow, fmtShort, parseDT, escMin, escTarget, calStores,
   MONTHS12, MONTHS6, VALUE_HIST, PERTES_EXTRA, lossNovTotal, LOSS_HIST, CONSO_VALUE_HIST, FLUX_DESTS, FLUX_CODES, FLUX
 } from '../lib/helpers';
 import { navigate } from '../lib/nav';
@@ -14,7 +15,12 @@ import { PageHead, Card, Table, Btn, Mini, Pill, Mono, ArtLabel, Kpi, VTabs, Fie
 import { LineChart, BarChart, VBarChart, GroupBarChart, LegendItem, CHART_COLORS } from '../components/charts';
 import { alertActs, openStockDetail } from './stock';
 import { openDa, openOffer } from './achats';
-import { openUrgent } from './urgences';
+import { DOT_ST, h2Start, toMin, fromMin, openSealCheck } from './dotation';
+import { openFlight } from './vols';
+import { openPlan, openEvent } from './calendrier';
+import { openBc } from './achats';
+import { openPlanDetail } from './plan';
+import { ROUL_REPORT_DUE } from './plombs';
 import { sortieTodo, openSortie } from './sorties';
 import { recupTodo, openRecovery } from './recup';
 import { realStore, UnitPill, openUnit } from './roulant';
@@ -36,7 +42,40 @@ export function Tdb() {
 const StoreSel = ({ value, onChange, all }) => <Select value={value} onChange={onChange} opts={[['ALL', all], ...STORES_META.map(m => [m.key, m.label])]} />;
 
 // ---- 1. Opérationnel ----
-const ALERT_CATS = [['Rupture / stock de sécurité', /sécurité/], ['Point de commande', /commande/], ['Péremption < 3 mois', /Péremption < 3/], ['Livraison fournisseur en retard', /Relance/], ['État du lundi non reçu', /attendue/], ['Escales en alerte', /Stock bas [A-Z]{3}$|escale/], ['Stock prestataire bas', /prestataire/], ['Comptages planifiés', /Comptage/]];
+const ALERT_CATS = [['Rupture / stock de sécurité', /sécurité/], ['Point de commande', /commande/], ['Péremption < 3 mois', /Péremption < 3/], ['Livraison fournisseur en retard', /Relance/], ['État du lundi non reçu', /attendue/], ['Escales en alerte', /Stock bas [A-Z]{3}$|escale/], ['Comptages planifiés', /Comptage/]];
+// v6.0 — « À faire aujourd'hui », ordonné par heure (données fictives pour les horaires)
+const SHOP_OPEN = '05:30', J1_TIME = '17:00';
+function todayTasks(valItems) {
+  const T = [], now0 = toMin(state.clock), st = (done0, at) => done0 ? 'Fait' : at && toMin(at) < now0 ? 'En retard' : 'À faire';
+  const rr = RAPPORTS_ROUL.find(r => r.date === TODAY), j1 = FLIGHTS.some(f => f.date === TOMORROW && f.dot && f.dot.j1);
+  T.push({ t: ROUL_REPORT_DUE, what: 'Rapport quotidien du matériel roulant (prestataire)', detail: rr ? `reçu le ${rr.at}, ${rr.ecarts} écart(s)` : 'non reçu', s: st(!!rr, ROUL_REPORT_DUE), on: () => navigate('rapport_roul') });
+  T.push({ t: SHOP_OPEN, what: 'Ouverture du magasin central — contrôle du plomb M1', detail: state.sealStatus, s: /^Conforme/.test(state.sealStatus) ? 'Fait' : 'À faire', on: openSealModal });
+  COUNT_PLAN.filter(p => p.date === TODAY).forEach(p => T.push({ t: '08:00', what: `${p.type} — ${STORE(p.store).short}`, detail: p.id, s: p.status === 'Réalisé' ? 'Fait' : st(false, '08:00'), on: () => openPlan(p.id) }));
+  BCS.filter(b => b.due === TODAY && b.status === 'Commandé').forEach(b => T.push({ t: '09:00', what: `Réception fournisseur ${b.id}`, detail: P(b.supplier).name, s: st(false, '09:00'), on: () => openBc(b.id) }));
+  FLIGHTS.filter(f => f.date === TODAY && f.load && !f.cancelled && f.dot).forEach(f => { const s0 = f.dot.status;
+    T.push({ t: h2Start(f), what: `Préparation H-1h30 — ${f.num} (départ ${f.dep})`, detail: `${rotRoute(f)} • ${s0}`, s: [DOT_ST.FIG, DOT_ST.VOL].includes(s0) ? 'Fait' : st(false, f.dep), on: () => openFlight(f.id) });
+    if ((f.roulRefs || []).length) T.push({ t: fromMin(toMin(f.dep) - 20), what: `Contrôle des plombs à la mise à bord — ${f.num}`, detail: `${f.roulRefs.length} chariot(s) / armoire(s)`, s: f.sealCheck ? (Object.values(f.sealCheck.res).every(x => x.ok) ? 'Fait' : 'Écart') : st(false, f.dep), on: () => openSealCheck(f.id) }); });
+  EVENTS.filter(e => e.date === TODAY && calStores().includes(e.store)).forEach(e => T.push({ t: e.time, what: e.title, detail: `${e.type} • ${STORE(e.store).short}`, s: e.done ? 'Fait' : st(false, e.time), on: () => openEvent(e.id) }));
+  T.push({ t: J1_TIME, what: `Prévisionnel J-1 du ${TOMORROW.slice(0, 5)} (service PAB)`, detail: j1 ? 'généré' : 'à générer', s: j1 ? 'Fait' : st(false, J1_TIME), on: () => navigate('vols') });
+  T.sort((a, b) => a.t.localeCompare(b.t));
+  valItems.forEach(([t, d, on]) => T.push({ t: 'Dès que possible', what: `À valider — ${t}`, detail: d, s: 'À faire', on }));
+  return T;
+}
+const TASK_CLS = { Fait: 'bg-emerald-100 text-emerald-800', 'À faire': 'bg-amber-100 text-amber-800', 'En retard': 'bg-red-100 text-red-800', 'Écart': 'bg-red-100 text-red-800' };
+const TodayList = ({ T }) => (
+  <>
+    <div className="text-[11px] text-slate-500 mb-1">Heure simulée : <strong>{state.clock}</strong> • {T.filter(x => x.s !== 'Fait').length} à faire, dont {T.filter(x => ['En retard', 'Écart'].includes(x.s)).length} en retard ou en écart</div>
+    <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg max-h-80 overflow-y-auto">
+      {T.map((x, i) => (
+        <button key={i} type="button" onClick={x.on} className={`w-full text-left px-2.5 py-1.5 flex items-center gap-2 hover:bg-slate-50 ${x.s === 'Fait' ? 'opacity-60' : ''}`}>
+          <span className="font-mono font-bold w-24 shrink-0 text-[11px]">{x.t}</span>
+          <span className="flex-1 min-w-0"><span className="font-semibold">{x.what}</span><span className="block text-[10px] text-slate-500 truncate">{x.detail}</span></span>
+          <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${TASK_CLS[x.s] || 'bg-slate-100'}`}>{x.s}</span>
+        </button>
+      ))}
+    </div>
+  </>
+);
 function openAlerts(cat = -1) {
   const all = computeAlerts(alertActs()), list = cat < 0 ? all : all.filter(a => ALERT_CATS[cat][1].test(a.tag));
   openModal(cat < 0 ? `Alertes (${all.length})` : `Alertes — ${ALERT_CATS[cat][0]} (${list.length})`, 'Rupture et stock de sécurité, point de commande, péremption, livraison en retard, état du lundi, escales et prestataire.', () => {
@@ -54,7 +93,7 @@ function TdbOpe() {
   // --- 1. indicateurs ---
   const m1v = sum(ARTICLES, a => avail(a, 'M1')), recToday = BCS.filter(b => b.status === 'Commandé' && b.due === TODAY), recLate = BCS.filter(b => ['Commandé', 'Attente remplacement'].includes(b.status) && b.due && parseFr(b.due) < parseFr(TODAY));
   const open = ENVOIS.filter(e => ['Brouillon', 'En transit', 'Partiellement reçu'].includes(e.status)), partial = open.filter(e => e.status === 'Partiellement reçu').length;
-  const blocked = sum(ARTICLES, a => sum(Object.values(a.blocked), x => x)), urgW = URGENTS.filter(u => u.status === 'En attente').length, sealOk = /^Conforme/.test(state.sealStatus);
+  const blocked = sum(ARTICLES, a => sum(Object.values(a.blocked), x => x)), urgW = URGENTS.filter(u => u.status === 'Validé' && u.date === TODAY).length, sealOk = /^Conforme/.test(state.sealStatus);
   const K = ({ label, val, sub, on, color = 'text-slate-900' }) => (
     <div onClick={on} className="frappe-card p-3 cursor-pointer hover:border-slate-400"><div className="text-[11px] font-medium text-slate-500">{label}</div><div className={`mt-1 text-xl font-bold ${color}`}>{val}</div><div className="text-[11px] text-slate-500">{sub}</div></div>
   );
@@ -62,7 +101,6 @@ function TdbOpe() {
   const todo = [];
   DAS.filter(d => d.status === 'À approuver').forEach(d => todo.push(["Demande d'achat", d.id, () => openDa(d.id)]));
   OFFERS.filter(o => !o.archived && o.lines.some(l => lineStatus(l) === 'En attente')).forEach(o => todo.push(['Échantillons', `${o.id} • ${P(o.supplier).name}`, () => openOffer(o.id)]));
-  if (can('urg_valid')) URGENTS.filter(u => u.status === 'En attente').forEach(u => todo.push(['Complément urgent', `${u.id} • ${u.escale} • ${u.flight.split(' (')[0]}`, () => openUrgent(u.id)]));
   SORTIES.filter(sortieTodo).forEach(x => todo.push(['Sortie', `${x.id} • ${x.store} • ${x.kind}`, () => openSortie(x.id)]));
   RECOVERIES.filter(recupTodo).forEach(r => todo.push(['Récupération', `${r.id} • ${r.site} • ${r.status}`, () => openRecovery(r.id)]));
   REGISTRE.filter(r => r.status === 'Isolé').forEach(r => todo.push(['Destruction', `${r.id} • ${A(r.code).name}`, () => openDecisionForm(r.id)]));
@@ -71,14 +109,14 @@ function TdbOpe() {
   // --- 4. flux du jour (filtres magasin / article) ---
   const fs = state.fluxStore || 'ALL', fa = state.fluxArt || 'ALL', ev = [];
   MOVEMENTS.filter(m => m.date.startsWith(TODAY) && m.qty).forEach(m => ev.push({ t: m.date.slice(11, 16), dir: m.qty > 0 ? 'in' : 'out', stores: [m.store], codes: [m.code], kind: /Réception|remplacement/.test(m.type) ? 'Réception' : /Dotation vol/.test(m.type) ? 'Dotation vol' : /Correction|Régularisation|Ajustement/.test(m.type) ? 'Régularisation' : /Sortie urgente/.test(m.type) ? 'Sortie urgente escale' : 'Envoi', txt: `${m.type} — ${A(m.code).name} (${m.qty > 0 ? '+' : ''}${m.qty}, ${STORE(m.store).short})` }));
-  URGENTS.filter(u => u.date === TODAY && u.status === 'En attente').forEach(u => ev.push({ t: u.time, dir: 'out', stores: ['PREST_ESD'], codes: u.lines.map(l => l.code), kind: 'Complément urgent', txt: `${u.id} — ${u.escale}, ${u.flight} : ${u.lines.map(l => `${l.qty} × ${A(l.code).name}`).join(', ')} (${u.status})` }));
+  URGENTS.filter(u => u.date === TODAY && u.status === 'Validé').forEach(u => ev.push({ t: (u.validatedAt || '').slice(11, 16) || u.time, dir: 'out', stores: [u.escale], codes: u.lines.map(l => l.code), kind: 'Complément urgent', txt: `${u.id} — ${u.escale}, ${u.flight} (${u.motif}) : ${u.lines.map(l => `${l.qty} × ${A(l.code).name}`).join(', ')} consommés (DOT KK)` }));
   recToday.forEach(b => ev.push({ t: 'prévu', dir: 'in', stores: ['M1'], codes: b.lines.map(l => l.code), kind: 'Réception prévue', txt: `${b.id} — ${P(b.supplier).name} : ${b.lines.map(l => `${bcOut(l)} × ${A(l.code).name}`).join(', ')}` }));
   const evF = ev.filter(e => (fs === 'ALL' || e.stores.includes(fs)) && (fa === 'ALL' || e.codes.includes(fa))).sort((a, b) => (a.t === 'prévu') - (b.t === 'prévu') || a.t.localeCompare(b.t));
   const hours = ['05', '06', '07', '08', '09', '10', '11', '12', '13', '14', '15', '16', '17', '18', '19', '20'];
   // --- 5. disponible face aux seuils ---
-  const avS = state.tdbAvStore || 'M1', avStores = ['M1', 'PREST_ESD', 'PREST_ROUL', ...ESCALES];
-  const thr = a => avS === 'M1' ? [{ v: a.minStock, color: '#B91C1C', title: `Stock de sécurité ${a.minStock}` }, { v: a.cmdPoint, color: '#475569', dash: true, title: `Point de commande ${a.cmdPoint}` }]
-    : ESCALES.includes(avS) ? [{ v: escMin(a, avS), color: '#B91C1C', title: `Seuil ${escMin(a, avS)}` }, { v: escTarget(a, avS), color: '#475569', dash: true, title: `Stock cible ${escTarget(a, avS)}` }] : [{ v: a.prestMin || 0, color: '#B91C1C', title: `Seuil prestataire ${a.prestMin || 0}` }];
+  const avS = state.tdbAvStore || 'PREST_ESD', avStores = ['PREST_ESD', 'M1', 'PREST_ROUL', ...ESCALES];
+  const thr = a => avS === 'PREST_ESD' ? [{ v: a.minStock, color: '#B91C1C', title: `Stock de sécurité ${a.minStock}` }, { v: a.cmdPoint, color: '#475569', dash: true, title: `Point de commande ${a.cmdPoint}` }]
+    : ESCALES.includes(avS) ? [{ v: escMin(a, avS), color: '#B91C1C', title: `Seuil ${escMin(a, avS)}` }, { v: escTarget(a, avS), color: '#475569', dash: true, title: `Stock cible ${escTarget(a, avS)}` }] : [{ v: 0 }];
   const lo = a => thr(a)[0].v, hi = a => (thr(a)[1] || thr(a)[0]).v;
   // --- 6. situation du stock ---
   const st = tabOf('tdbStock', 'mag');
@@ -107,21 +145,11 @@ function TdbOpe() {
         <K label="Réceptions prévues aujourd'hui" val={recToday.length} sub={`${recLate.length} en retard`} on={() => navigate('reception')} color={recLate.length ? 'text-red-700' : 'text-blue-700'} />
         <K label="Transferts ouverts" val={open.length} sub={`dont ${partial} réception(s) partielle(s)`} on={() => navigate('dotation_escale')} color="text-blue-700" />
         <K label="Stock bloqué" val={fmt(blocked)} sub={`${REGISTRE.filter(r => r.status !== 'Exécuté').length} dossier(s) au registre`} on={() => navigate('perimes')} color="text-amber-700" />
-        <K label="Urgences en attente" val={urgW} sub="à valider" on={() => navigate('urgences')} color={urgW ? 'text-red-700' : 'text-slate-900'} />
+        <K label="Compléments urgents du jour" val={urgW} sub="consommation DOT KK des escales" on={() => navigate('urgences')} color={urgW ? 'text-amber-700' : 'text-slate-900'} />
         <K label="Plomb du jour (M1)" val={sealOk ? 'Conforme' : 'ÉCART'} sub={state.sealStatus} on={openSealModal} color={sealOk ? 'text-emerald-700' : 'text-red-700'} />
       </div>
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <Card title={`À valider par moi (${todo.length})`}>
-          {todo.length ? (
-            <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg max-h-56 overflow-y-auto">
-              {todo.map(([t, d, on], i) => (
-                <button key={i} type="button" onClick={on} className="w-full text-left px-2.5 py-1.5 flex items-center gap-2 hover:bg-slate-50">
-                  <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-bold text-[10px] whitespace-nowrap">{t}</span><span className="truncate">{d}</span><span className="ml-auto text-slate-400">›</span>
-                </button>
-              ))}
-            </div>
-          ) : <div className="text-slate-400">Rien à valider.</div>}
-        </Card>
+        <Card title={`À faire aujourd'hui (${todayTasks(todo).filter(x => x.s !== 'Fait').length})`}><TodayList T={todayTasks(todo)} /></Card>
         <Card title={`Alertes (${alerts.length}, dont ${alerts.filter(a => a.lvl === 'red').length} critiques)`} extra={<Mini on={() => openAlerts()}>Voir toutes les alertes</Mini>}>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
             {ALERT_CATS.map(([n, re], i) => { const c = alerts.filter(a => re.test(a.tag)).length; return (
@@ -144,9 +172,9 @@ function TdbOpe() {
       </Card>
       <Card title="Disponible face aux seuils">
         <div className="max-w-xs"><Field label="Magasin"><Select value={avS} onChange={v => { state.tdbAvStore = v; refresh(); }} opts={avStores.map(k => [k, STORE(k).label])} /></Field></div>
-        <VBarChart label={`Disponible — ${STORE(avS).label}`} h={280} items={ARTICLES.filter(a => a.active && (avS === 'PREST_ROUL' ? a.reuse : avS === 'M1' || ESCALES.includes(avS) || !a.reuse)).map(a => { const v = avail(a, avS); return { name: a.name, value: v, sub: avS === 'M1' ? `couverture ${cover(a)}` : '', color: v <= lo(a) ? '#DC2626' : v <= hi(a) ? '#D97706' : '#059669', on: () => avS === 'M1' ? openArticleHistory(a.code) : openStockDetail(a.code, avS), marks: thr(a).filter(m => m.v) }; })} />
+        <VBarChart label={`Disponible — ${STORE(avS).label}`} h={280} items={ARTICLES.filter(a => a.active && (avS === 'PREST_ROUL' ? a.reuse : avS === 'M1' || ESCALES.includes(avS) || !a.reuse)).map(a => { const v = avail(a, avS); return { name: a.name, value: v, sub: avS === 'PREST_ESD' ? `couverture ${cover(a)}` : '', color: !hi(a) ? '#475569' : v <= lo(a) ? '#DC2626' : v <= hi(a) ? '#D97706' : '#059669', on: () => avS === 'PREST_ESD' ? openPlanDetail(a.code) : avS === 'M1' ? openArticleHistory(a.code) : openStockDetail(a.code, avS), marks: thr(a).filter(m => m.v) }; })} />
         <div className="flex flex-wrap gap-3 text-[11px] text-slate-600">
-          {avS === 'M1' ? <><LegendItem color="#B91C1C" text="Stock de sécurité" /><LegendItem color="#475569" text="Point de commande (pointillé)" /></> : ESCALES.includes(avS) ? <><LegendItem color="#B91C1C" text="Seuil" /><LegendItem color="#475569" text="Stock cible (pointillé)" /></> : <LegendItem color="#B91C1C" text="Seuil prestataire" />}
+          {avS === 'PREST_ESD' ? <><LegendItem color="#B91C1C" text="Stock de sécurité" /><LegendItem color="#475569" text="Point de commande (pointillé)" /></> : ESCALES.includes(avS) ? <><LegendItem color="#B91C1C" text="Seuil" /><LegendItem color="#475569" text="Stock cible (pointillé)" /></> : <span>Pas de repères pour ce magasin (planification au magasin ESD)</span>}
           <LegendItem color="#059669" text="Au-dessus" bar /><LegendItem color="#D97706" text="Entre les deux repères" bar /><LegendItem color="#DC2626" text="Sous le seuil" bar />
           <span className="text-slate-500">• Cliquez une barre pour le détail.</span>
         </div>
@@ -186,7 +214,7 @@ function TdbTac() {
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">{[['Utilisable', 'text-emerald-700'], ['À bord', 'text-blue-700'], ['En maintenance', 'text-amber-700'], ['En réparation', 'text-amber-700'], ['Manquant', 'text-red-700']].map(([x, c]) => <MiniStat key={x} k={x} v={cnt(x)} color={c} />)}</div>
           <Table heads={['Chariot le plus utilisé', 'Emplacement', '>Utilisations', '>Réparations', 'État']} empty="Aucun chariot dans ce magasin."
             rows={[...eq].sort((x, y) => y.uses - x.uses).slice(0, 3).map(u => ({ on: () => openUnit(u.ref), c: [<><Mono>{u.ref}</Mono> {A(u.code).name}</>, realStore(u.store) ? STORE(u.store).short : u.store, fmt(u.uses), fmt(u.repairs), <UnitPill u={u} />] }))} />
-          <div className="text-slate-600">Linge du mois : {fmt(sum(LINGE_VOLS, x => x.out))} embarqués, {fmt(sum(LINGE_VOLS, x => x.back))} revenus, <strong className="text-red-600">{fmt(sum(LINGE_VOLS, x => x.out - x.back))} à expliquer</strong>.</div>
+          <div className="text-slate-600">Dernier rapport roulant du prestataire : {RAPPORTS_ROUL[0] ? `${RAPPORTS_ROUL[0].date} (${RAPPORTS_ROUL[0].ecarts} écart(s))` : 'aucun'}.</div>
         </Card>
         <Card title="Péremption des consommables (< 3 mois)">
           <Table heads={['Lot', 'Article', 'Magasin', 'Péremption', '>Quantité', '>Valeur (MGA)', '']} empty={f === 'ALL' || f === 'M1' ? 'Aucun lot à moins de 3 mois.' : 'Les lots et dates de péremption sont suivis au magasin central.'}

@@ -1,7 +1,7 @@
 // v5 — Circuit unifié des sorties de stock (panne / vol irrégulier, risque de péremption, récupérés, sources escales des urgents).
 import { useState } from 'react';
 import { state, openModal, toast, done, tabOf } from '../store';
-import { TODAY, ESCALES, FLIGHTS, ARTICLES, NOTIFS, URGENTS, SORTIES, ENVOIS, REGISTRE } from '../data/db';
+import { TODAY, ESCALES, FLIGHTS, ARTICLES, NOTIFS, SORTIES, ENVOIS, REGISTRE } from '../data/db';
 import { A, STORE, fmt, avail, me, meName, can, isMag, isResp, now, newId, takeStock, addStock, logMove, firstLot, recovOf, m1Frozen, frozenMsg, flightLabel, activeCodes, linesStr, takeFromLot, lotExpiryAt, frDate } from '../lib/helpers';
 import { PageHead, Table, Btn, Pill, Mono, ArtLabel, LinesTxt, KV, VTabs, Field, Input, Select, FileInput, Foot, Actions, H3, Box, Static, Stepper, LineEditor, useLines, useForm, ART_QTY, initLines } from '../components/ui';
 
@@ -146,7 +146,6 @@ function execSortie(id) {
   s.lines.forEach(l => { rec += l.lot !== undefined ? takeFromLot(A(l.code), s.store, l.lot, l.rec, l.qty) : takeStock(A(l.code), s.store, l.qty); logMove(s.id, `${s.kind}${s.dest ? ' → ' + STORE(s.dest).short + ' (en transit)' : ''}${s.flight ? ' • ' + s.flight : ''}`, l.code, s.store, -l.qty); });
   s.status = s.dest ? 'En transit' : 'Exécutée'; s.execBy = me();
   if (s.dest) NOTIFS.unshift({ to: 'M1', date: now(), text: `Sortie ${s.id} en transit de ${s.store} vers le magasin central : à réceptionner.` });
-  if (s.urg) { const u = URGENTS.find(x => x.id === s.urg); if (u && !SORTIES.some(x => x.urg === u.id && x.status === 'À exécuter')) u.status = 'Servie'; }
   done(`${s.id} : sortie confirmée, stock ${STORE(s.store).short} diminué${rec ? ` (${rec} article(s) récupéré(s) sortis en premier)` : ''}.`);
 }
 function SortieReceive({ s }) {

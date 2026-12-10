@@ -1,15 +1,18 @@
 // Matériel roulant par référence (unité) & linge par état ; sélecteur d'unités réutilisé par les envois, réceptions, vols et inventaires.
 import { useState } from 'react';
 import { state, refresh, openModal, toast, done } from '../store';
-import { TODAY, ARTICLES, STORES_META, ROULANT, LINGE_VOLS, FLIGHTS, FL } from '../data/db';
+import { TODAY, ARTICLES, STORES_META, ESCALES, ROULANT, FL } from '../data/db';
 import { A, STORE, fmt, sum, avail, me, now, isMag, logMove, flightLabel } from '../lib/helpers';
-import { PageHead, Card, Table, Btn, Mini, Pill, Mono, KV, Kpi, Field, Input, Select, Foot, H3, SearchBox, INP } from '../components/ui';
+import { PageHead, Card, Table, Btn, Mini, Pill, Mono, KV, Kpi, Field, Input, Select, Foot, H3, SearchBox, INP, ArtLabel, Note } from '../components/ui';
+import { openArticle } from './articles';
 
 export const ROUL_STATES = ['Utilisable', 'En maintenance', 'En réparation'];
 const LINGE_STATES = ['En lavage', 'En réparation'];
 export const BAD = s => s === 'En maintenance' || s === 'En réparation';
 export const isSerial = a => a.cat === 'Matériel roulant';
 export const isLinge = a => a.cat === 'Lingerie';
+// matériel et linge suivis en quantité (hors chariots et armoires à référence)
+export const rollQtyCodes = () => ARTICLES.filter(a => a.active && a.reuse && !isSerial(a)).map(a => a.code);
 export const UNIT = ref => ROULANT.find(u => u.ref === ref);
 export const realStore = s => STORES_META.some(m => m.key === s);
 export const freeUnits = (code, s) => ROULANT.filter(u => u.code === code && u.store === s && u.state === 'Utilisable' && !u.flight);
@@ -64,10 +67,10 @@ export function Roulant() {
   const F = state.roulF || (state.roulF = { store: '', st: '' });
   const q = state.roulQ.trim().toLowerCase(), has = (...t) => !q || t.some(x => String(x).toLowerCase().includes(q));
   const ok = u => has(u.ref, A(u.code).name, unitWhere(u)) && (!F.store || u.store === F.store || (F.store === 'BORD' && u.flight)) && (!F.st || (F.st === 'À bord' ? !!u.flight : u.state === F.st && !u.flight));
-  const n = f => ROULANT.filter(f).length, ecTot = sum(LINGE_VOLS, x => x.out - x.back);
+  const n = f => ROULANT.filter(f).length, QS = ['M1', 'PREST_ROUL', ...ESCALES];
   return (
     <>
-      <PageHead crumb="Stock › Numéro de série (Serial No)" title="Matériel roulant & linge" sub="Chaque unité de roulant a une référence qui la suit dans ses déplacements (réception, envois, vols, récupération, inventaire) et son état : utilisable, en maintenance (au retour d'un vol), en réparation. Le linge est suivi en quantité par état (utilisable, en lavage, en réparation). Une unité ou du linge non utilisable est bloqué." />
+      <PageHead crumb="Stock › Numéro de série (Serial No)" title="Matériel roulant & linge" sub="Chaque unité de roulant a une référence qui la suit dans ses déplacements (réception, envois, vols, récupération, inventaire) et son état : utilisable, en maintenance (au retour d'un vol), en réparation. Le reste du matériel et le linge sont suivis en quantité. Une unité non utilisable est bloquée." />
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
         <Kpi label="Utilisables" val={n(u => u.state === 'Utilisable' && !u.flight)} sub="unités disponibles" color="text-emerald-700" />
         <Kpi label="À bord" val={n(u => u.flight)} sub="chargées sur un vol" color="text-blue-700" />
@@ -81,10 +84,10 @@ export function Roulant() {
         <div className="w-48"><Select value={F.st} onChange={x => { F.st = x; refresh(); }} opts={[['', 'Tous les états'], ...ROUL_STATES, 'À bord', 'En transit', 'Manquant']} /></div>
       </div>
       <Card title="Chariots (une ligne par référence)"><UnitsTable list={ROULANT.filter(ok)} /></Card>
-      <Card title="Linge par état"><LingeTable /></Card>
-      <Card title={`Linge : rapprochement embarqué / revenu (mois en cours • ${ecTot} pièce(s) à expliquer)`} extra={canRoul() && <Mini on={openLingeForm}>+ Compte rendu de vacation</Mini>}>
-        <Table heads={['Vol', 'Date', 'Compte rendu de vacation', '>Embarqué', '>Revenu', '>Écart']} rows={LINGE_VOLS.filter(x => has(x.flight, x.cr, x.date)).map(x => [x.flight, x.date, x.cr, fmt(x.out), fmt(x.back), <span className={x.out !== x.back ? 'text-red-600 font-bold' : ''}>{x.back - x.out}</span>])} />
+      <Card title="Matériel et linge (quantités par magasin)">
+        <Table heads={['Article', 'Famille', ...QS.map(k => '>' + STORE(k).short), '>Hors service']} rows={rollQtyCodes().map(c => { const a = A(c); return { on: () => openArticle(c), c: [<ArtLabel code={c} />, a.cat, ...QS.map(k => fmt(a.stocks[k] || 0)), fmt(sum(Object.values(a.blocked || {}), x => x))] }; })} />
       </Card>
+      <Note>Le linge n'a plus de cycle par vol : il est vérifié à la préparation de la dotation et suivi par les comptages. L'état du matériel est déclaré chaque jour par le prestataire (rapport quotidien).</Note>
     </>
   );
 }
@@ -132,24 +135,6 @@ export function Remise() {
     </>
   );
 }
-function LingeForm() {
-  const fl = FLIGHTS.filter(f => f.date === TODAY && f.fromTNR);
-  const [v, setV] = useState({ vol: fl[0].num, cr: 'CRV-0312-', out: 20, back: 20 });
-  const b = k => ({ value: v[k], onChange: x => setV(s => ({ ...s, [k]: x })) });
-  const save = () => { LINGE_VOLS.push({ flight: v.vol, date: TODAY, out: +v.out || 0, back: +v.back || 0, cr: v.cr }); done('Compte rendu de vacation enregistré.'); };
-  return (
-    <>
-      <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-        <Field label="Vol"><Select {...b('vol')} opts={fl.map(f => f.num)} /></Field>
-        <Field label="N° compte rendu"><Input {...b('cr')} /></Field>
-        <Field label="Embarqué"><Input type="number" {...b('out')} /></Field>
-        <Field label="Revenu"><Input type="number" {...b('back')} /></Field>
-      </div>
-      <Foot><Btn k="pri" on={save}>Enregistrer</Btn></Foot>
-    </>
-  );
-}
-const openLingeForm = () => openModal('Compte rendu de vacation — linge', 'Quantités de linge mises à bord et revenues pour un vol au départ de TNR.', () => <LingeForm />);
 
 // ----- Sélecteur d'unités : recherche progressive, une suggestion cliquée ajoute l'unité -----
 // value : [{ ref, st }] ; withState : un état par unité (states, stDefault)

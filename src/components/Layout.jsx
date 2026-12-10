@@ -37,7 +37,7 @@ export function Header() {
             <div className="leading-tight">
               <div className="flex items-center gap-1.5">
                 <span className="font-semibold text-sm text-slate-900">Commissariat &amp; Stock</span>
-                <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">React v5.8</span>
+                <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">React v6.0</span>
               </div>
               <p className="text-[11px] text-slate-500 hidden sm:block">Frappe UI • Prestations à Bord</p>
             </div>
@@ -94,7 +94,7 @@ function badgeFor(id) {
     case 'transfert_prest': return isMag() ? REQ_PREST.filter(d => d.status === 'Nouvelle').length + ENVOIS.filter(e => e.kind === 'PREST' && e.status === 'Brouillon').length : 0;
     case 'dotation_escale': return isMag() ? DEM_ESC.filter(d => d.status === 'Non traitée').length : 0;
     case 'receptions_dest': return ENVOIS.filter(e => myStores().includes(e.dest) && ['En transit', 'Partiellement reçu'].includes(e.status)).length;
-    case 'urgences': return r === 'escale' ? URGENTS.filter(u => u.escale === state.escale && u.status === 'En attente').length : can('urg_valid') ? URGENTS.filter(u => u.status === 'En attente').length : 0;
+    case 'urgences': return r === 'escale' ? URGENTS.filter(u => u.escale === state.escale && u.status === 'Brouillon').length : 0;
     case 'recuperations': return RECOVERIES.filter(x => (r !== 'pab_recup' || x.site === state.escale) && recupTodo(x)).length;
     case 'sorties': return SORTIES.filter(x => (r !== 'escale' || x.store === state.escale) && sortieTodo(x)).length;
     case 'perimes': return REGISTRE.filter(x => x.status !== 'Exécuté').length;
@@ -102,17 +102,27 @@ function badgeFor(id) {
     default: return 0;
   }
 }
+// v6.0 — menus en sections dépliables (sauf menus courts) ; une section fermée affiche la somme de ses compteurs
+const MENU_COLLAPSE_MIN = 8;
+const menuOpen = sec => { state.menuOpen = state.menuOpen || {}; return state.menuOpen[sec] ?? roleMenu().find(g => g.section === sec).items.some(i => i[0] === state.view); };
+const toggleMenu = sec => { state.menuOpen = state.menuOpen || {}; state.menuOpen[sec] = !menuOpen(sec); refresh(); };
 export function Sidebar() {
+  const coll = roleMenu().reduce((t, g) => t + g.items.length, 0) >= MENU_COLLAPSE_MIN;
   return (
     <>
       {state.sidebarOpen && <div className="fixed inset-0 bg-slate-900/30 z-20 lg:hidden" onClick={() => set({ sidebarOpen: false })} />}
       <aside className={`fixed lg:static inset-y-0 left-0 z-20 w-64 bg-white border-r border-slate-200 flex flex-col justify-between transform ${state.sidebarOpen ? 'translate-x-0' : '-translate-x-full'} lg:translate-x-0 transition-transform duration-200 pt-14 lg:pt-0`}>
         <div className="p-3 overflow-y-auto">
           <nav className="space-y-1">
-            {roleMenu().map(g => (
+            {roleMenu().map(g => { const open = !coll || menuOpen(g.section), nb = g.items.reduce((t, i) => t + (badgeFor(i[0]) || 0), 0); return (
               <div key={g.section} className="pt-1">
-                <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">{g.section}</div>
-                <div className="space-y-0.5">
+                {coll ? (
+                  <button type="button" onClick={() => toggleMenu(g.section)} className="w-full flex items-center justify-between px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500 hover:text-slate-900">
+                    <span>{g.section}</span>
+                    <span className="flex items-center gap-1">{!open && nb > 0 && <span className="text-[9px] font-bold px-1.5 rounded-full bg-amber-100 text-amber-800 normal-case">{nb}</span>}<span>{open ? '▾' : '▸'}</span></span>
+                  </button>
+                ) : <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">{g.section}</div>}
+                <div className={`space-y-0.5 ${open ? '' : 'hidden'}`}>
                   {g.items.map(([id, label]) => {
                     const active = state.view === id, b = badgeFor(id);
                     const bc = id === 'urgences' ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-800';
@@ -125,7 +135,7 @@ export function Sidebar() {
                   })}
                 </div>
               </div>
-            ))}
+            ); })}
           </nav>
         </div>
         <div className="p-3 border-t border-slate-200 bg-slate-50/70 space-y-2">

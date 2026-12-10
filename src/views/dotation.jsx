@@ -1,28 +1,30 @@
-// v5.6 — Cycle de vie de la dotation d'un vol
+// v6.0 — Cycle de vie de la dotation d'un vol
 // J-1 : prévisionnel généré par le service PAB la veille (ordre de grandeur des quantités)
-// H-2 : générée par le système 2 h avant le départ (lots, récupérés disponibles d'abord), puis figée par le prestataire
+// H-1h30 : générée par le système (lots, récupérés disponibles d'abord) ; le prestataire prépare chariots et armoires d'abord
+//          (plomb plastique par unité), puis le reste, vérifie le linge et place la dotation en zone de préparation (figée)
 // Figée : réservée pour les autres vols, mais le stock prestataire ne diminue qu'au départ (« en vol »)
-// Changement de programme (annulation, itinéraire, heure, appareil) : seule cause de modification d'une dotation figée
+// Changement de programme reçu de l'API : le service PAB regénère les dotations ; une dotation figée ne change que si son vol a changé
 import { useState } from 'react';
 import { state, openModal, toast, done, refresh } from '../store';
-import { TODAY, TOMORROW, FLIGHTS, FMAP, ROTATIONS, RECOVERIES, ROULANT, NOTIFS, CAPA, FL, orig, rotLegs, rotRoute, trancheOf } from '../data/db';
-import { A, fmt, sum, avail, me, addStock, logMove, escLots, dotationFor, qtyIn, frDate } from '../lib/helpers';
-import { Card, Table, Btn, Mini, Pill, Mono, ArtLabel, LinesTxt, KV, Tabs, Field, Input, Select, Foot, H3, Box } from '../components/ui';
-import { isSerial, UNIT, unitLog, UnitPicker, openUnit } from './roulant';
+import { TODAY, TOMORROW, FLIGHTS, FMAP, ROTATIONS, RECOVERIES, ROULANT, NOTIFS, CAPA, FL, orig, rotLegs, rotRoute, legPlage } from '../data/db';
+import { A, fmt, sum, avail, me, nowT, addStock, logMove, escLots, dotationFor, qtyIn, frDate } from '../lib/helpers';
+import { Card, Table, Btn, Mini, Pill, Mono, ArtLabel, LinesTxt, KV, Tabs, Field, Input, Select, Foot, H3, Box, Check, INP } from '../components/ui';
+import { isSerial, isLinge, UNIT, unitLog, openUnit } from './roulant';
 import { openFlight } from './vols';
+import { openSofiForm } from './sofitrans';
 
 export const toMin = t => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
 export const fromMin = m => { m = ((m % 1440) + 1440) % 1440; return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`; };
-const nowT = () => `${TODAY} ${state.clock}`;
-export const DOT_ST = { J1: 'Prévisionnel J-1', H2: 'Générée H-2', FIG: 'Figée', MOD: 'Modifiée — à re-figer', VOL: 'En vol', ANN: 'Annulée' };
+const PREP_MIN = 90; // préparation à H-1h30 (consommables et roulant)
+export const DOT_ST = { J1: 'Prévisionnel J-1', H2: 'Générée H-1h30', FIG: 'En zone de préparation', MOD: 'Modifiée — à re-figer', VOL: 'En vol', ANN: 'Annulée' };
 const DOT_STORE = a => a.reuse ? 'PREST_ROUL' : 'PREST_ESD';
-const h2Start = f => fromMin(toMin(f.dep) - 120);
-const inH2 = f => f.date === TODAY && toMin(state.clock) >= toMin(f.dep) - 120 && toMin(state.clock) < toMin(f.dep);
+export const h2Start = f => fromMin(toMin(f.dep) - PREP_MIN);
+const inH2 = f => f.date === TODAY && toMin(state.clock) >= toMin(f.dep) - PREP_MIN && toMin(state.clock) < toMin(f.dep);
 export const sumLines = L => { const m = {}; L.forEach(l => m[l.code] = (m[l.code] || 0) + l.qty); return Object.entries(m).map(([code, qty]) => ({ code, qty })); };
 export const okLines = L => (L || []).filter(l => !l.miss);
 const editable = f => !(f.dot && f.dot.status === DOT_ST.VOL);
 export const canProgChange = f => state.role === 'pab_dot' && f.load && !f.cancelled && editable(f) && [TODAY, TOMORROW].includes(f.date);
-function dotLog(f, t, by) { (f.dot.hist = f.dot.hist || []).unshift({ at: nowT(), t, by: by || me() }); }
+export function dotLog(f, t, by) { (f.dot.hist = f.dot.hist || []).unshift({ at: nowT(), t, by: by || me() }); }
 // quantités réservées par les dotations figées (pas encore parties) des autres vols
 const reserved = (code, lot, exceptId) => sum(FLIGHTS.filter(f => f.dot && f.id !== exceptId && [DOT_ST.FIG, DOT_ST.MOD].includes(f.dot.status)), f => sum(okLines(f.dot.lines).filter(l => l.code === code && (lot === undefined || l.lot === lot)), l => l.qty));
 // allocation : récupérés disponibles d'abord, puis lots par péremption (FEFO), hors réservations des autres vols
@@ -35,9 +37,10 @@ export function allocate(f, code, qty, own = []) {
   return out;
 }
 function genH2(f, why) {
-  f.dot.lines = dotationFor(f).flatMap(l => isSerial(A(l.code)) ? [{ code: l.code, lot: '—', exp: '', qty: l.qty, rec: false }] : allocate(f, l.code, l.qty));
+  f.dot.lines = [...dotationFor(f)].sort((x, y) => (isSerial(A(y.code)) ? 1 : 0) - (isSerial(A(x.code)) ? 1 : 0)).flatMap(l => isSerial(A(l.code)) ? [{ code: l.code, lot: '—', exp: '', qty: l.qty, rec: false }] : allocate(f, l.code, l.qty));
   f.dot.pending = []; f.dot.status = DOT_ST.H2; f.dot.genAt = nowT();
-  dotLog(f, why || `Dotation générée par le système 2 h avant le départ (${f.dep})`, 'Système');
+  dotLog(f, why || `Dotation générée par le système 1 h 30 avant le départ (${f.dep})`, 'Système');
+  if (!why) NOTIFS.unshift({ to: 'PREST', date: nowT(), text: `ALERTE H-1h30 — ${f.num} (départ ${f.dep}) : préparez la dotation, chariots et armoires d'abord (plombs à poser), puis placez-la en zone de préparation.` });
 }
 // départ : la dotation figée sort réellement du stock prestataire, lot par lot
 function lotTake(a, s, lot, q, rec) {
@@ -47,6 +50,7 @@ function lotTake(a, s, lot, q, rec) {
 }
 function departDot(f) {
   okLines(f.dot.lines).filter(l => !A(l.code).reuse).forEach(l => { lotTake(A(l.code), 'PREST_ESD', l.lot, l.qty, l.rec); logMove(f.id, `Dotation en vol ${f.num} (lot ${l.lot}${l.rec ? ', récupéré' : ''})`, l.code, 'PREST_ESD', -l.qty); });
+  if ((f.roulRefs || []).length && !f.sealCheck) NOTIFS.unshift({ to: 'PAB', date: nowT(), text: `Vol ${f.num} parti sans contrôle des plombs à la mise à bord.` });
   f.prepared = sumLines(okLines(f.dot.lines)); f.dot.status = DOT_ST.VOL; dotLog(f, `Départ ${f.num} : dotation en vol, stock prestataire diminué`, 'Système');
 }
 function applyPending(f) {
@@ -62,7 +66,7 @@ function tick() {
     if (f.dot.status === DOT_ST.J1 && inH2(f)) genH2(f);
     if (toMin(f.dep) <= toMin(state.clock) && [DOT_ST.J1, DOT_ST.H2, DOT_ST.FIG, DOT_ST.MOD].includes(f.dot.status)) {
       if (f.dot.status === DOT_ST.J1) genH2(f);
-      if (f.dot.status !== DOT_ST.FIG) { applyPending(f); f.dot.lines = okLines(f.dot.lines); dotLog(f, 'Dotation figée automatiquement au départ (non figée par le prestataire)', 'Système'); }
+      if (f.dot.status !== DOT_ST.FIG) { applyPending(f); f.dot.lines = okLines(f.dot.lines); dotLog(f, 'Dotation figée automatiquement au départ (non placée en zone de préparation par le prestataire)', 'Système'); }
       departDot(f);
     }
   });
@@ -115,8 +119,8 @@ export function VolsJ1() {
             : <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs">Réception non encore confirmée.</div>}
           {state.role === 'prestataire' && !ack && <Btn k="pri" on={() => ackJ1(d)}>Accuser réception</Btn>}
         </div>
-        <Card title={`Totaux prévisionnels du ${d} (${fl.filter(f => !f.cancelled).length} rotation(s))`}>
-          <Table heads={['Article', '>Total prévu', '>Disponible prestataire']} rows={tot.map(l => [<ArtLabel code={l.code} />, <strong>{fmt(l.qty)}</strong>, fmt(avail(A(l.code), DOT_STORE(A(l.code))))])} />
+        <Card title={`Totaux prévisionnels du ${d} (${fl.filter(f => !f.cancelled).length} rotation(s))`} extra={state.role === 'pab_dot' && d === TOMORROW && <Mini on={() => openSofiForm()}>Commande directe à Sofitrans</Mini>}>
+          <Table heads={['Article', '>Total prévu', '>Disponible prestataire', '>Manque']} rows={tot.map(l => { const av = avail(A(l.code), DOT_STORE(A(l.code))), mq = Math.max(0, l.qty - av); return [<ArtLabel code={l.code} />, <strong>{fmt(l.qty)}</strong>, fmt(av), mq ? <span className="text-red-600 font-bold">{fmt(mq)}</span> : '—']; })} />
         </Card>
         <Card title="Par rotation">
           <Table heads={['Vol (chargement)', 'Rotation', 'Départ', 'Généré le', 'Articles', 'Statut actuel']}
@@ -127,18 +131,18 @@ export function VolsJ1() {
   );
 }
 
-// ----- prestataire : préparation H-2 -----
+// ----- prestataire : préparation H-1h30 -----
 export function VolsH2() {
   const fl = FLIGHTS.filter(f => f.date === TODAY && f.load && f.dot).sort((x, y) => x.dep.localeCompare(y.dep));
   return (
     <>
-      <div className="p-2.5 rounded-lg bg-blue-50 border border-blue-200 text-blue-900 text-xs">Deux heures avant chaque départ, le système génère la dotation de la rotation (articles récupérés disponibles d'abord, puis lots à la péremption la plus proche). Le prestataire la prépare et la fige : elle est alors réservée et ne change plus, sauf changement du programme de ce vol. Le stock prestataire ne diminue qu'au départ du vol.</div>
+      <div className="p-2.5 rounded-lg bg-blue-50 border border-blue-200 text-blue-900 text-xs">Alerte H-1h30 : le système génère la dotation de la rotation (récupérés disponibles d'abord, puis lots à la péremption la plus proche). Le prestataire prépare d'abord les chariots et armoires et pose un plomb plastique numéroté sur chacun, prépare le reste, vérifie le linge, puis place la dotation en zone de préparation : elle est figée et réservée, et ne change plus sauf si son propre vol est modifié. Le stock prestataire ne diminue qu'au départ du vol.</div>
       <Table heads={['Vol', 'Rotation', 'Départ', 'Génération', 'Statut', '>Articles', 'Écarts / manquants', '']} empty="Aucune dotation aujourd'hui."
         rows={fl.map(f => {
           const miss = [...f.dot.lines, ...(f.dot.pending || [])].filter(l => l.miss).length, pend = (f.dot.pending || []).length, todo = [DOT_ST.H2, DOT_ST.MOD].includes(f.dot.status);
           return { on: () => openFlight(f.id), cls: todo ? 'bg-amber-50/60' : '', c: [<Mono>{f.num}</Mono>, rotRoute(f), f.dep, `dès ${h2Start(f)}`, <Pill>{f.cancelled ? 'Annulé' : f.dot.status}</Pill>, fmt(sumLines(okLines(f.dot.lines)).length || f.dot.j1.lines.length),
             miss ? <span className="text-red-600 font-bold">{miss} manquant(s)</span> : pend ? <span className="text-amber-700 font-bold">{pend} modification(s)</span> : '—',
-            state.role === 'prestataire' && todo && !f.cancelled ? <Mini on={() => openPrep(f.id)}>{f.dot.status === DOT_ST.MOD ? 'Préparer la modification' : 'Préparer & figer'}</Mini>
+            state.role === 'prestataire' && todo && !f.cancelled ? <Mini on={() => openPrep(f.id)}>{f.dot.status === DOT_ST.MOD ? 'Préparer la modification' : 'Préparer (zone de préparation)'}</Mini>
               : [DOT_ST.FIG, DOT_ST.H2, DOT_ST.MOD].includes(f.dot.status) ? <Mini on={() => openPrep(f.id)}>Voir</Mini> : ''] };
         })} />
     </>
@@ -150,24 +154,39 @@ const LotTable = ({ L, sign = false }) => (
       l.miss ? 'à demander au magasin central' : l.rec ? <Pill>Récupéré</Pill> : A(l.code).reuse ? 'Magasin roulant' : 'Stock prestataire',
       <strong className={sign ? (l.qty > 0 ? 'text-emerald-700' : 'text-red-600') : ''}>{sign && l.qty > 0 ? '+' : ''}{fmt(l.qty)}</strong>] }))} />
 );
+// ----- plombs plastiques : un par chariot / armoire préparé, contrôlé à la mise à bord -----
+export const activeSeals = exceptId => FLIGHTS.filter(f => f.id !== exceptId && f.seals && f.dot && [DOT_ST.FIG, DOT_ST.MOD].includes(f.dot.status)).flatMap(f => Object.values(f.seals));
+export const SealCheckTxt = ({ f, r }) => { const c = f.sealCheck && f.sealCheck.res[r]; return !c ? <span className="text-slate-400">à faire</span> : c.ok ? <span className="text-emerald-700 font-semibold">conforme</span> : <span className="text-red-700 font-bold">écart : {c.read}</span>; };
+const unitBtn = r => <button type="button" className="font-mono hover:underline" onClick={() => openUnit(r)}>{r}</button>;
+const sealPool = (f, code) => ROULANT.filter(u => u.code === code && u.store === 'PREST_ROUL' && u.state === 'Utilisable' && (!u.flight || u.flight === f.id));
 function PrepView({ id }) {
   const f = FL(id), d = f.dot, can0 = state.role === 'prestataire' && [DOT_ST.H2, DOT_ST.MOD].includes(d.status) && !f.cancelled;
-  const serial = dotationFor(f).filter(l => isSerial(A(l.code)));
-  const pool = code => ROULANT.filter(u => u.code === code && u.store === 'PREST_ROUL' && u.state === 'Utilisable' && (!u.flight || u.flight === f.id));
-  // ajuste au nouveau besoin : garde les unités déjà chargées d'abord
-  const [refs, setRefs] = useState(() => Object.fromEntries(serial.map(l => [l.code, [...(f.roulRefs || []).filter(r => UNIT(r).code === l.code), ...pool(l.code).filter(u => !u.flight).map(u => u.ref)].slice(0, l.qty).map(ref => ({ ref }))])));
+  const serial = dotationFor(f).filter(l => isSerial(A(l.code))), linge = dotationFor(f).filter(l => isLinge(A(l.code)));
+  // une ligne par unité à charger : référence (unités déjà chargées d'abord) + n° du plomb posé
+  const [rows, setRows] = useState(() => serial.flatMap(l => {
+    const mine = (f.roulRefs || []).filter(r => UNIT(r).code === l.code), pre = [...mine, ...sealPool(f, l.code).filter(u => !u.flight && !mine.includes(u.ref)).map(u => u.ref)].slice(0, l.qty);
+    return Array.from({ length: l.qty }, (_, i) => ({ code: l.code, ref: pre[i] || '', seal: (f.seals || {})[pre[i]] || '' }));
+  }));
+  const [lingeOk, setLingeOk] = useState(!!d.lingeOk);
+  const setRow = (i, k, x) => setRows(s => s.map((r, j) => j === i ? { ...r, [k]: x } : r));
   const freeze = () => {
     const miss = [...d.lines, ...(d.pending || [])].filter(l => l.miss);
     if (miss.length) return toast(`Stock insuffisant : ${miss.map(l => `${A(l.code).name} (${l.qty})`).join(', ')}. Faites une demande au magasin central, puis figez.`);
-    for (const l of serial) { const n = (refs[l.code] || []).length; if (n !== l.qty) return toast(`${A(l.code).name} : choisissez ${l.qty} unité(s) chargée(s) (${n} choisie(s)).`); }
-    const R = serial.flatMap(l => refs[l.code].map(x => x.ref));
-    (f.roulRefs || []).filter(r => !R.includes(r)).forEach(r => { const u = UNIT(r); u.flight = ''; unitLog(u, `Retiré de la dotation ${f.num}`); });
-    R.filter(r => !(f.roulRefs || []).includes(r)).forEach(r => { const u = UNIT(r); u.flight = f.id; u.uses++; unitLog(u, `Chargé dans la dotation ${f.num} (${rotRoute(f)})`); });
-    f.roulRefs = R;
+    const R = rows.map(x => ({ ...x, seal: x.seal.trim().toUpperCase() }));
+    if (R.some(x => !x.ref)) return toast("Unité manquante : pas assez de chariots ou d'armoires utilisables au magasin roulant.");
+    if (new Set(R.map(x => x.ref)).size !== R.length) return toast('Une même référence est choisie deux fois.');
+    if (R.some(x => !x.seal)) return toast('Saisissez le numéro du plomb plastique posé sur chaque chariot et armoire.');
+    const used = activeSeals(f.id); if (new Set(R.map(x => x.seal)).size !== R.length || R.some(x => used.includes(x.seal))) return toast('Numéro de plomb en double (sur ce vol ou sur une autre dotation en préparation).');
+    if (linge.length && !lingeOk) return toast("Cochez « Linge vérifié » après avoir contrôlé la quantité et l'état du linge.");
+    const refs = R.map(x => x.ref);
+    (f.roulRefs || []).filter(r => !refs.includes(r)).forEach(r => { const u = UNIT(r); u.flight = ''; u.seal = ''; unitLog(u, `Retiré de la dotation ${f.num}`); });
+    R.forEach(x => { const u = UNIT(x.ref); if (u.flight !== f.id) { u.flight = f.id; u.uses++; } u.seal = x.seal; unitLog(u, `Chargé dans la dotation ${f.num} (${rotRoute(f)}) — plomb ${x.seal}`); });
+    f.roulRefs = refs; f.seals = Object.fromEntries(R.map(x => [x.ref, x.seal])); f.sealCheck = null;
+    if (linge.length) d.lingeOk = nowT();
     const was = d.status; applyPending(f);
     d.status = DOT_ST.FIG; d.frozenAt = nowT(); f.prepared = sumLines(okLines(d.lines));
-    dotLog(f, was === DOT_ST.MOD ? 'Modification préparée, dotation figée à nouveau' : 'Dotation préparée et figée par le prestataire');
-    done(`Dotation ${f.num} figée : réservée jusqu'au départ (${f.dep}), le stock prestataire diminuera au départ.`);
+    dotLog(f, was === DOT_ST.MOD ? 'Modification préparée, dotation replacée en zone de préparation' : 'Dotation préparée, plombs posés, placée en zone de préparation (figée)');
+    done(`Dotation ${f.num} en zone de préparation (figée, ${R.length} plomb(s)) : réservée jusqu'au départ (${f.dep}) ; le stock prestataire diminuera au départ.`);
   };
   const codes = [...new Set([...d.lines, ...(d.pending || [])].map(l => l.code))];
   return (
@@ -175,25 +194,78 @@ function PrepView({ id }) {
       {d.status === DOT_ST.MOD
         ? <><div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs">Le programme de ce vol a changé : préparez la modification (ajouts / retraits) puis figez à nouveau. Le reste est déjà préparé.</div><H3>Déjà préparé</H3></>
         : <H3>Dotation {d.status === DOT_ST.H2 ? 'générée' : ''} — détail par lot</H3>}
-      <LotTable L={d.lines} />
+      <H3>1. Chariots et armoires — à préparer en premier (plomb plastique par unité)</H3>
+      {!serial.length ? <div className="text-xs text-slate-500">Aucun chariot ni armoire pour ce type de service.</div> : serial.map(l => (
+        <div key={l.code} className="p-3 rounded-lg border border-slate-200 bg-slate-50 space-y-1.5">
+          <div className="font-semibold"><ArtLabel code={l.code} /> — {l.qty} unité(s)</div>
+          {can0 ? <div className="space-y-1">{rows.map((x, i) => x.code !== l.code ? null : (
+            <div key={i} className="grid grid-cols-12 gap-2 items-center">
+              <span className="col-span-1 text-[11px] text-slate-500">{rows.slice(0, i + 1).filter(y => y.code === l.code).length}.</span>
+              <div className="col-span-6"><Select value={x.ref} onChange={v => setRow(i, 'ref', v)} className={`${INP} w-full`} opts={sealPool(f, l.code).length ? sealPool(f, l.code).map(u => u.ref) : [['', '— aucune unité utilisable —']]} /></div>
+              <div className="col-span-5"><Input value={x.seal} onChange={v => setRow(i, 'seal', v)} className={`${INP} w-full font-mono`} placeholder="N° du plomb posé" /></div>
+            </div>))}</div>
+            : <Table heads={['Référence', 'Plomb plastique', 'Contrôle mise à bord']} empty="Aucune unité préparée." rows={(f.roulRefs || []).filter(r => UNIT(r).code === l.code).map(r => [unitBtn(r), <Mono>{(f.seals || {})[r] || '—'}</Mono>, <SealCheckTxt f={f} r={r} />])} />}
+        </div>
+      ))}
+      <H3>2. Consommables et matériel</H3>
+      <LotTable L={d.lines.filter(l => !isSerial(A(l.code)) && !isLinge(A(l.code)))} />
       {(d.pending || []).length > 0 && <>
         <H3>Modification à préparer</H3><LotTable L={d.pending} sign />
         <H3>Nouveau total par article</H3>
         <Table heads={['Article', '>Avant', '>Après']} rows={codes.map(c => [<ArtLabel code={c} />, fmt(sum(okLines(d.lines).filter(l => l.code === c), l => l.qty)), <strong>{fmt(sum(okLines([...d.lines, ...d.pending]).filter(l => l.code === c), l => l.qty))}</strong>])} />
       </>}
-      {can0 ? serial.map(l => (
-        <div key={l.code} className="p-3 rounded-lg border border-slate-200 bg-slate-50 space-y-1.5">
-          <div className="font-semibold"><ArtLabel code={l.code} /> — unités chargées ({l.qty} prévue(s))</div>
-          <UnitPicker pool={pool(l.code).map(u => u.ref)} value={refs[l.code]} onChange={x => setRefs(s => ({ ...s, [l.code]: x }))} />
-        </div>
-      )) : (f.roulRefs || []).length > 0 && <div className="text-xs">Chariots : {f.roulRefs.map((r, i) => <span key={r}>{i ? ', ' : ''}<button type="button" className="font-mono hover:underline" onClick={() => openUnit(r)}>{r}</button></span>)}</div>}
-      {can0 && <Foot><Btn k="pri" on={freeze}>{d.status === DOT_ST.MOD ? 'Figer la dotation modifiée' : 'Figer la dotation'}</Btn></Foot>}
+      {linge.length > 0 && <>
+        <H3>3. Linge — vérifié à la préparation</H3>
+        <Table heads={['Article', '>Quantité']} rows={linge.map(l => [<ArtLabel code={l.code} />, fmt(l.qty)])} />
+        {can0 ? <Check checked={lingeOk} onChange={setLingeOk}>Linge vérifié (quantité et état)</Check> : d.lingeOk && <div className="text-xs text-emerald-700">Linge vérifié le {d.lingeOk}.</div>}
+      </>}
+      {can0 && <Foot><Btn k="pri" on={freeze}>{d.status === DOT_ST.MOD ? 'Replacer en zone de préparation (modification préparée)' : 'Placer en zone de préparation (figer)'}</Btn></Foot>}
     </>
   );
+}
+function SealCheck({ f }) {
+  const refs = f.roulRefs || [];
+  const [vals, setVals] = useState(() => Object.fromEntries(refs.map(r => [r, (f.sealCheck && f.sealCheck.res[r] && f.sealCheck.res[r].read) || f.seals[r] || ''])));
+  const save = () => {
+    const res = {}, bad = [];
+    refs.forEach(r => { const read = vals[r].trim().toUpperCase(), ok = read === String(f.seals[r] || '').toUpperCase(); res[r] = { read, ok }; if (!ok) bad.push(`${r} : ${read || 'plomb absent'} au lieu de ${f.seals[r]}`); });
+    f.sealCheck = { at: nowT(), by: me(), res }; dotLog(f, bad.length ? `Contrôle des plombs : ${bad.length} écart(s)` : 'Contrôle des plombs à la mise à bord : conforme');
+    if (bad.length) ['PAB', 'M1'].forEach(to => NOTIFS.unshift({ to, date: nowT(), text: `ALERTE plombs — vol ${f.num} : ${bad.join(' ; ')}.` }));
+    done(bad.length ? `${bad.length} écart(s) de plomb signalé(s) au responsable des prestations à bord.` : `Plombs du vol ${f.num} conformes.`);
+  };
+  return (
+    <>
+      <Table heads={['Référence', 'Article', 'Plomb posé (préparation)', 'Plomb relevé à la mise à bord']} rows={refs.map(r => [<Mono>{r}</Mono>, A(UNIT(r).code).name, <Mono>{f.seals[r] || '—'}</Mono>,
+        <Input value={vals[r]} onChange={v => setVals(s => ({ ...s, [r]: v }))} className={`${INP} w-40 font-mono`} />])} />
+      <Foot><Btn k="pri" on={save}>Enregistrer le contrôle</Btn></Foot>
+    </>
+  );
+}
+export function openSealCheck(id) {
+  const f = FL(id);
+  if (!(f.roulRefs || []).length) return toast('Aucun chariot ni armoire préparé pour ce vol.');
+  openModal(`Contrôle des plombs à la mise à bord — ${f.num}`, `${rotRoute(f)} • départ ${f.dep}. Relevez le numéro du plomb de chaque chariot et armoire : il doit être celui posé à la préparation. Un écart est signalé au responsable des prestations à bord.`, () => <SealCheck f={f} />);
 }
 export function openPrep(id) {
   const f = FL(id), d = f.dot;
   openModal(`Dotation ${f.num} — ${rotRoute(f)}`, `${f.date} • départ ${f.dep} • ${f.ac} ${f.reg} • ${d.status}${d.frozenAt ? ` • figée le ${d.frozenAt}` : ''}`, () => <PrepView id={id} />);
+}
+
+// ----- regénération des dotations après un changement de programme -----
+// Une dotation figée (en zone de préparation, plombs posés) ne change que si son propre vol a été modifié.
+export function regenAll() {
+  const fl = FLIGHTS.filter(f => f.load && !f.cancelled && f.dot && [TODAY, TOMORROW].includes(f.date) && ![DOT_ST.VOL, DOT_ST.ANN].includes(f.dot.status));
+  let n = 0, kept = 0;
+  fl.forEach(f => {
+    const own = rotLegs(f).some(l => l.pendingRegen), why = rotLegs(f).map(l => l.pendingRegen).find(Boolean) || 'Regénération des dotations';
+    if ([DOT_ST.FIG, DOT_ST.MOD].includes(f.dot.status) && !own) { kept++; return; }
+    reDot(f, why); n++;
+    if (f.dot.status === DOT_ST.H2 && !inH2(f)) { f.dot.status = DOT_ST.J1; f.dot.lines = []; dotLog(f, 'Départ hors de la fenêtre H-1h30 : dotation remise au prévisionnel', 'Système'); }
+    rotLegs(f).forEach(l => delete l.pendingRegen);
+  });
+  state.regenPending = false; tick();
+  NOTIFS.unshift({ to: 'PREST', date: nowT(), text: `Dotations regénérées par le service PAB (${n} rotation(s)) : vérifiez les modifications à préparer.` });
+  refresh(); toast(`${n} dotation(s) regénérée(s) ; ${kept} dotation(s) figée(s) non modifiée(s) (leur vol n'a pas changé).`);
 }
 
 // ----- changement de programme (simulation de l'API vols) -----
@@ -205,7 +277,7 @@ function rebuildRoute(f, stops) {
     if (!leg) { const base = old[old.length - 1]; leg = { ...base, num: `${base.num}${String.fromCharCode(65 + k)}`, recovered: {}, prepared: null, dot: null }; leg.id = `${leg.num}-${ddmm}`; FLIGHTS.push(leg); FMAP[leg.id] = leg; }
     leg.route = `${stops[k]} → ${stops[k + 1]}`; leg.leg = k + 1; leg.fromTNR = stops[k] === 'TNR';
     if (k) leg.dep = fromMin(toMin(FL(ids[k - 1]).dep) + 110);
-    leg.service = trancheOf(leg.dep); leg.changed = true; ids.push(leg.id);
+    leg.service = legPlage(leg); leg.changed = true; ids.push(leg.id);
   }
   old.filter(l => !ids.includes(l.id)).forEach(l => { FLIGHTS.splice(FLIGHTS.indexOf(l), 1); delete FMAP[l.id]; });
   ROTATIONS[f.rot].legs = ids;
@@ -250,13 +322,12 @@ function applyProgChange(f, v) {
   } else if (cas === "Changement d'heure") {
     const t = v.dep; if (!/^\d{2}:\d{2}$/.test(t)) return toast('Heure au format HH:MM.');
     if (f.date === TODAY && toMin(t) <= toMin(state.clock)) return toast("La nouvelle heure doit être après l'heure actuelle.");
-    const delta = toMin(t) - toMin(f.dep), before = f.dep; legs.forEach(l => { l.dep = fromMin(toMin(l.dep) + delta); l.service = trancheOf(l.dep); l.changed = true; }); msg = `départ ${before} → ${f.dep}`;
+    const delta = toMin(t) - toMin(f.dep), before = f.dep; legs.forEach(l => { l.dep = fromMin(toMin(l.dep) + delta); l.service = legPlage(l); l.changed = true; }); msg = `départ ${before} → ${f.dep}`;
   } else { const before = f.ac; legs.forEach(l => { l.ac = v.ac; l.changed = true; }); msg = `appareil ${before} → ${v.ac}`; }
-  reDot(f, `${cas} (${msg}) : ${why}`);
-  if (f.dot && f.dot.status === DOT_ST.H2 && !inH2(f)) { f.dot.status = DOT_ST.J1; f.dot.lines = []; dotLog(f, 'Départ hors de la fenêtre des 2 h : dotation remise au prévisionnel, elle sera régénérée 2 h avant', 'Système'); }
-  tick();
-  NOTIFS.unshift({ to: 'PREST', date: nowT(), text: `Programme modifié — ${f.num} du ${f.date} : ${msg}. Dotation : ${f.dot ? f.dot.status : 'non générée'}.` });
-  done(`${f.num} : ${msg}. Dotation ${f.dot ? f.dot.status.toLowerCase() : 'non générée'}.`);
+  rotLegs(f).forEach(l => l.pendingRegen = `${cas} (${msg}) : ${why}`); state.regenPending = true;
+  if (f.dot) dotLog(f, `Programme modifié reçu de l'API — ${cas} (${msg}) : ${why}. Dotation à regénérer.`, 'API vols');
+  NOTIFS.unshift({ to: 'PAB', date: nowT(), text: `Programme modifié — ${f.num} du ${f.date} : ${msg} (${why}). Appuyez sur « Regénérer les dotations des vols ».` });
+  done(`${f.num} : ${msg}. Appuyez sur « Regénérer les dotations des vols » pour mettre à jour les dotations.`);
 }
 function ProgChangeForm({ f, fl }) {
   const ex = rotRoute(f).split(' → '), sugg = ex.length === 3 ? [ex[0], 'SMS', ex[1], ex[2]].join(' → ') : rotRoute(f);
@@ -280,7 +351,7 @@ function ProgChangeForm({ f, fl }) {
 export function openProgChange(fid) {
   const fl = FLIGHTS.filter(f => f.load && !f.cancelled && [TODAY, TOMORROW].includes(f.date) && editable(f) && !(f.date === TODAY && toMin(f.dep) <= toMin(state.clock)));
   const f = FL(fid) || fl[0]; if (!f) return toast('Aucun vol modifiable.');
-  openModal('Changement de programme (API vols)', "Simulation d'une mise à jour du programme reçue de l'API : la dotation du vol est recalculée (générée, figée ou prévisionnelle) et chaque changement est tracé.", () => <ProgChangeForm key={f.id} f={f} fl={fl} />);
+  openModal('Changement de programme reçu (API vols)', "Simulation de l'information reçue de l'API (on ne gère pas les vols dépanneurs, seulement la mise à jour du programme). Le programme est mis à jour ; les dotations le sont quand le service PAB appuie sur « Regénérer les dotations des vols ». Une annulation s'applique tout de suite.", () => <ProgChangeForm key={f.id} f={f} fl={fl} />);
 }
 
 // ----- service PAB : cycle de la dotation dans la fiche du vol -----
@@ -290,7 +361,7 @@ export function DotCycle({ f }) {
   return (
     <>
       <H3>Cycle de la dotation</H3>
-      <KV pairs={[['Statut', <Pill>{f.cancelled ? 'Annulée' : d.status}</Pill>], ['Prévisionnel J-1', d.j1 ? `${d.j1.at} (${d.j1.by})` : '—'], ['Générée H-2', d.genAt || `prévue à ${h2Start(f)}`], ['Figée', d.frozenAt || '—']]} />
+      <KV pairs={[['Statut', <Pill>{f.cancelled ? 'Annulée' : d.status}</Pill>], ['Prévisionnel J-1', d.j1 ? `${d.j1.at} (${d.j1.by})` : '—'], ['Générée H-1h30', d.genAt || `prévue à ${h2Start(f)}`], ['En zone de préparation', d.frozenAt || '—']]} />
       <Table heads={['Article', '>Prévisionnel J-1', '>Générée / préparée', '>Modification en attente', '>Total actuel']} rows={codes.map(c => {
         const p = sum((d.pending || []).filter(l => l.code === c && !l.miss), l => l.qty), g = sum(okLines(d.lines).filter(l => l.code === c), l => l.qty), j = d.j1 ? qtyIn(d.j1.lines, c) : 0;
         return [<ArtLabel code={c} />, fmt(j), d.lines.length ? fmt(g) : '—', p ? <strong className={p > 0 ? 'text-emerald-700' : 'text-red-600'}>{p > 0 ? '+' : ''}{p}</strong> : '—', <strong>{fmt(d.lines.length ? g + p : j)}</strong>];
